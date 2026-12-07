@@ -18,6 +18,26 @@ do
   assert(ok3 and r == "done")
 end
 
+-- a gmatch iterator that errors can be called again, and hits the same error
+do
+  local it = string.gmatch("hello world", "(%a)%2")
+  for _ = 1, 2 do
+    local ok, msg = pcall(it)
+    assert(not ok and string.find(msg, "invalid capture index"))
+  end
+end
+
+-- an error raised mid-match doesn't cost the iterator its place either
+do
+  local it = string.gmatch("one two", "%a+")
+  assert(it() == "one")
+  error_on_check(1)
+  local ok, msg = pcall(it)
+  assert(not ok and string.find(msg, "simulated time limit"))
+  assert(it() == "two")
+  assert(it() == nil)
+end
+
 -- yield from inside gmatch for-in loop
 do
   local co = coroutine.create(function()
@@ -287,6 +307,75 @@ do
     return string.find("aaaab", "a*a*a*b")
   end)
   assert(i == 1 and j == 5)
+end
+
+-- gmatch iterators across suspensions and errors.
+-- Two things are kept: the position after the last match returned, which lives
+-- in the iterator and survives everything, and the state of the match in
+-- progress (captures, backtracking), which only survives a suspension.
+do
+  -- Runs `it` once in a coroutine through any interrupt-driven suspensions.
+  -- No Ares round trip, so the caller's iterator is the one that ran.
+  local function drive(it)
+    local co = coroutine.create(function() return it() end)
+    local suspensions = -1
+    local ok, res
+    repeat
+      suspensions += 1
+      ok, res = coroutine.resume(co)
+    until coroutine.status(co) == "dead"
+    return ok, res, suspensions
+  end
+
+  -- Suspended mid-match: the captures come back on resume, so a back-reference
+  -- still sees what was captured before the suspension.
+  local r = consume(function()
+    local t = {}
+    for c in string.gmatch("aa bb cd ee", "(%a)%1") do
+      t[#t + 1] = c
+    end
+    return table.concat(t)
+  end)
+  assert(r == "abe")
+
+  -- Errors on its first check: the next call starts again from the position
+  -- after "aa" and captures afresh, it doesn't go back to the start.
+  local it = string.gmatch("aa bb cc", "(%a)%1")
+  local ok, res = drive(it)
+  assert(ok and res == "a")
+  error_on_check(1)
+  ok, res = drive(it)
+  assert(not ok and string.find(res, "simulated time limit"))
+  ok, res = drive(it)
+  assert(ok and res == "b")
+  ok, res = drive(it)
+  assert(ok and res == "c")
+  ok, res = drive(it)
+  assert(ok and res == nil)
+
+  -- Suspended twice, then errors: whatever was saved for those suspensions
+  -- went with the failed call. The next call still starts after the first
+  -- "ab" and works through the run of a's on its own.
+  it = string.gmatch("ab aaaaaaa ab", "a*a*a*a*b")
+  ok, res = drive(it)
+  assert(ok and res == "ab")
+  error_on_check(3)
+  local suspensions
+  ok, res, suspensions = drive(it)
+  assert(not ok and string.find(res, "simulated time limit"))
+  assert(suspensions == 2)
+  ok, res, suspensions = drive(it)
+  assert(ok and res == "ab")
+  assert(suspensions > 2)
+  ok, res = drive(it)
+  assert(ok and res == nil)
+
+  -- An error that comes from the pattern itself comes back every time
+  it = string.gmatch("hello world", "(%a)%2")
+  for _ = 1, 2 do
+    ok, res = drive(it)
+    assert(not ok and string.find(res, "invalid capture index"))
+  end
 end
 
 -- plain find with long pattern: yield mid-search and ares round-trip.

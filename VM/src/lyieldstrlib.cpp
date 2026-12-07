@@ -1131,7 +1131,7 @@ int yieldable_str_match_k(lua_State* L, int status)
 ** =======================================================
 */
 
-// Upvalues: [1] source string, [2] pattern, [3] current position, [4] wire buffer (nil if taken)
+// Upvalues: [1] source string, [2] pattern, [3] current position, [4] cached wire buffer (nil if taken)
 DEFINE_YIELDABLE_EXTERN(yieldable_gmatch_aux, 0)
 {
     YIELDABLE_RETURNS_DEFAULT;
@@ -1159,13 +1159,18 @@ DEFINE_YIELDABLE_EXTERN(yieldable_gmatch_aux, 0)
     {
         src_off = (int)lua_tointeger(L, lua_upvalueindex(3));
         lua_settop(L, 1);
-        // Take wire buffer from upvalue 4; error if already taken (re-entrant call)
+        // Take the cached wire buffer from upvalue 4. A call that errored never put it back.
         TValue* uv = &clvalue(L->ci->func)->c.upvals[3];
         if (ttisnil(uv))
-            luaL_error(L, "gmatch iterator is already in use");
-        setobj2s(L, L->top, uv);
-        L->top++;
-        setnilvalue(uv);
+        {
+            new_matchstate_wire(L);
+        }
+        else
+        {
+            setobj2s(L, L->top, uv);
+            L->top++;
+            setnilvalue(uv);
+        }
         // wire at STACK_WIRE
     }
     // A held iterator's wire comes back through Ares as an upvalue, a

@@ -2132,6 +2132,7 @@ TEST_CASE("StringInterp")
 static bool pmInterruptEnabled = false;
 static int pmYieldCount = 0;
 static bool pmTimingMode = false;
+static int pmErrorCheckCountdown = 0;
 static double pmLastTimestamp = 0;
 static double pmMaxDelta = 0;
 
@@ -2140,6 +2141,7 @@ TEST_CASE("StdlibYield")
     pmInterruptEnabled = false;
     pmYieldCount = 0;
     pmTimingMode = false;
+    pmErrorCheckCountdown = 0;
 
     runConformance("stdlib_yield.lua", [](lua_State* L) {
         lua_newtable(L);
@@ -2198,6 +2200,19 @@ TEST_CASE("StdlibYield")
         );
         lua_setglobal(L, "enable_check_interrupt");
 
+        // Stands in for the scheduler raising a time limit error mid-call:
+        // the nth YIELD_CHECK from now raises instead of yielding
+        lua_pushcfunction(
+            L,
+            [](lua_State* L) -> int
+            {
+                pmErrorCheckCountdown = luaL_checkinteger(L, 1);
+                return 0;
+            },
+            "error_on_check"
+        );
+        lua_setglobal(L, "error_on_check");
+
         lua_pushcfunction(
             L,
             [](lua_State* L) -> int
@@ -2255,6 +2270,8 @@ TEST_CASE("StdlibYield")
 
             if (gc != LUA_INTERRUPT_STDLIB)
                 return;
+            if (pmErrorCheckCountdown > 0 && --pmErrorCheckCountdown == 0)
+                luaL_error(L, "simulated time limit");
             if (!pmInterruptEnabled)
                 return;
             pmYieldCount++;
