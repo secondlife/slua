@@ -49,7 +49,16 @@ using StateRef = std::unique_ptr<lua_State, void (*)(lua_State*)>;
 typedef struct LSLTestRuntimeState : lua_SLRuntimeState
 {
     int yield_num = 0;
+    int current_state = 0;
+    int next_state = 0;
 } RuntimeState;
+
+static void test_change_state(lua_State* L, int new_state)
+{
+    auto* runtime_state = (RuntimeState*)lua_getthreaddata(L);
+    if (new_state != runtime_state->current_state)
+        runtime_state->next_state = new_state;
+}
 
 static void lua_test_state_closer(lua_State *L) {
     if (L->userdata)
@@ -112,6 +121,7 @@ static StateRef runConformance(const char* name, int32_t (*yield)(lua_State* L) 
     lua_State* L = globalState.get();
 
     auto *runtime_state = new RuntimeState;
+    runtime_state->changeStateCb = test_change_state;
     L->userdata = runtime_state;
 
     luaL_openlibs(L);
@@ -181,25 +191,28 @@ static StateRef runConformance(const char* name, int32_t (*yield)(lua_State* L) 
     lua_getglobal(Lhandler, "_e0/state_entry");
     status = lua_resume(Lhandler, nullptr, 0);
 
-    int state = 0;
-    while (yield && (status == LUA_YIELD || status == LUA_BREAK))
+    for (;;)
     {
-        int next_state = yield(Lhandler);
-        if (next_state != -1 && state != next_state)
+        if (yield && (status == LUA_YIELD || status == LUA_BREAK))
         {
-            state = next_state;
-            // State changed, destroy the old handler thread and create a new one calling
-            // the new state's state_entry(). Note that this isn't strictly correct, since
-            // we don't call state_exit(), but whatever.
+            yield(Lhandler);
+            // Keep track of how many times we've yielded so we can have "stepped" yield functions
+            ++runtime_state->yield_num;
+        }
+        else if (status == LUA_OK && runtime_state->next_state != runtime_state->current_state)
+        {
+            // The handler finished with a state change requested, replace its thread with
+            // one calling the new state's state_entry(). Note that this isn't strictly
+            // correct, since we don't call state_exit(), but whatever.
+            runtime_state->current_state = runtime_state->next_state;
             lua_pop(L, 1);
             Lhandler = lua_newthread(L);
             lua_setthreaddata(Lhandler, lua_getthreaddata(L));
-            lua_getglobal(Lhandler, (std::string("_e") + std::to_string(state) + std::string("/state_entry")).c_str());
+            lua_getglobal(Lhandler, (std::string("_e") + std::to_string(runtime_state->current_state) + std::string("/state_entry")).c_str());
         }
         else
         {
-            // Keep track of how many times we've yielded so we can have "stepped" yield functions
-            ++runtime_state->yield_num;
+            break;
         }
         status = lua_resume(Lhandler, nullptr, 0);
     }
@@ -825,12 +838,6 @@ TEST_CASE("Conformance Test 2")
 {
     auto state = runConformance("conformance2.lsl", [](lua_State *L)
         {
-            // Probably a state change
-            if (lua_type(L, 1) == LUA_TNUMBER)
-            {
-                return luaL_checkinteger(L, 1);
-            }
-
             const char *actual = luaL_checkstring(L, 1);
             const char *expected = nullptr;
             switch(YIELD_NUM(L))
@@ -855,12 +862,6 @@ TEST_CASE("Conformance Test 2 ForceYield")
             // the scheduler via interrupt.
             if (lua_gettop(L) == 0)
                 return -1;
-
-            // Probably a state change
-            if (lua_type(L, 1) == LUA_TNUMBER)
-            {
-                return luaL_checkinteger(L, 1);
-            }
 
             const std::string actual = luaL_checkstring(L, 1);
             const char *expected = "Test succeeded";
@@ -930,6 +931,7 @@ void runAresYieldTest(const std::string &name)
 
     // Store some data so we know which yield number we're on
     RuntimeState *runtime_state = new RuntimeState;
+    runtime_state->changeStateCb = test_change_state;
     GL->userdata = runtime_state;
 
     lua_callbacks(GL)->userthread = userthread_callback;

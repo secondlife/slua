@@ -560,6 +560,7 @@ bool LuauVisitor::visit(LSLGlobalFunction *func)
 void LuauVisitor::buildFunction(LSLASTNode *func_like)
 {
     auto *func_sym = func_like->getSymbol();
+    _mCurrentFuncSym = func_sym;
     // Temporary registers start above the locals, allocate space for locals
     [[maybe_unused]] RegScope scope(this);
     auto &sym_data = _mSymbolMap[func_like->getSymbol()];
@@ -835,6 +836,19 @@ bool LuauVisitor::visit(LSLStateStatement *state_stmt)
     mBuilder->emitAD(LOP_LOADN, allocReg(state_stmt), _mSymbolMap[state_stmt->getSymbol()].index);
     // 1 arg, 0 return.
     mBuilder->emitABC(LOP_CALL, func_reg, 1 + 1, 0 + 1);
+
+    // The call only records the request, `state` then returns from whatever it
+    // is in. Inside a function the caller carries on with a default value.
+    auto *ret_type = _mCurrentFuncSym->getType();
+    if (ret_type == nullptr || ret_type->getIType() == LST_NULL)
+    {
+        mBuilder->emitABC(LOP_RETURN, 0, 0 + 1, 0);
+    }
+    else
+    {
+        const auto ret_reg = (uint8_t)pushConstant(ret_type->getDefaultValue());
+        mBuilder->emitABC(LOP_RETURN, ret_reg, 1 + 1, 0);
+    }
     return false;
 }
 

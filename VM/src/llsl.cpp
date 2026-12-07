@@ -615,9 +615,13 @@ static int lsl_table_concat(lua_State *L)
 
 static int lsl_change_state(lua_State *L)
 {
-    // Yield the integer up to the VM host
-    luaL_checkinteger(L, 1);
-    return lua_yield(L, 1);
+    // Only records the request, the compiler emits the return that follows
+    int new_state = luaL_checkinteger(L, 1);
+    auto *sl_state = LUAU_GET_SL_VM_STATE(L);
+    if (sl_state->changeStateCb == nullptr)
+        luaL_error(L, "state changes are not supported here");
+    sl_state->changeStateCb(L, new_state);
+    return 0;
 }
 
 static int lsl_replace_axis(lua_State *L)

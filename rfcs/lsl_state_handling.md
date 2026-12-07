@@ -95,10 +95,9 @@ engine host. Traditionally, this is tracked through a "next state" and "current 
 `state` statement changes the "next state" register, and a mismatch between "current state" and "next state"
 triggers scheduling of the current state's `state_exit()` before triggering the next state's `state_entry()`.
 
-Mono internally throws an `Exception` to trigger stack unwinding and set the "next state" register. Under
-the Luau VM, we can emulate this by making the script `yield` an integer indicating the state to switch to.
-Because yields injected by the scheduler do not include a value, we may distinguish between yields due to
-state switching vs yields due to interruption based on how many values were yielded.
+Mono internally sets the "next state" register and returns from the current function, without unwinding
+the stack. Under the Luau VM, we emulate this the same way, so a `state` statement inside a global function
+leaves the calling event handler running, and the switch waits for that handler to finish.
 
 Unlike Mono, which stores data relevant to the script host (like next / current state) on the `LSLUserScript`
 object instance, under Luau it is the script host's duty to serialize this separately, and this data is never

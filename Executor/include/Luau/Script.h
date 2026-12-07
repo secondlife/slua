@@ -153,8 +153,6 @@ public:
     // greedily rather than filter on getEventHandlers()
     bool eventHandlersKnown() const { return hasInstance() && (mIsLSL || mMainFunctionComplete); }
 
-    // LSL state registers. A handler's `state` statement sets the next state;
-    // the host runs any state_exit, then commits with nextState().
     int getCurrentState() const { return mCurrentState; }
     int getNextState() const { return mNextState; }
     bool isStateChangePending() const { return mCurrentState != mNextState; }
@@ -227,6 +225,7 @@ protected:
     static int memoryLimitCallback(lua_State* L, size_t osize, size_t nsize);
     static void userThreadCallback(lua_State* LP, lua_State* L);
     static int threadUseCallback(lua_State* L, lua_State* co, int inspect);
+    static void changeStateCallback(lua_State* L, int new_state);
 
     // Source string for log messages, so subclasses log with the same attribution
     const char* logSource() const { return mScriptId.c_str(); }

@@ -33,6 +33,7 @@ struct lua_State;
 
 typedef bool (*lua_eventHandlerRegistrationCallback)(lua_State *L, const char *event_name, bool registered);
 typedef void (*lua_setTimerEventCallback)(lua_State *L, double interval);
+typedef void (*lua_changeStateCallback)(lua_State *L, int new_state);
 // Clock provider should return monotonic stopwatch time in seconds.
 // Non-monotonic clocks may cause timer delays proportional to backward jumps.
 typedef double (*lua_clockProvider)(lua_State *L);
@@ -49,6 +50,7 @@ typedef struct lua_SLRuntimeState
     int uuidCompressedWeakTab = -1;
     lua_eventHandlerRegistrationCallback eventHandlerRegistrationCb = nullptr;
     lua_setTimerEventCallback setTimerEventCb = nullptr;
+    lua_changeStateCallback changeStateCb = nullptr;
     // stopwatch timer
     lua_clockProvider clockProvider = nullptr;
     lua_clockProvider performanceClockProvider = nullptr;

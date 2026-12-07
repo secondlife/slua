@@ -144,6 +144,8 @@ protected:
     std::vector<std::pair<std::string, uint32_t>> _mFunctionFuncIds;
     std::unordered_map<uint32_t, LSLSymbol *> _mJumpTargets;
     std::unordered_map<LSLSymbol *, uint32_t> _mLabelTargets;
+    // function or event handler being compiled
+    LSLSymbol *_mCurrentFuncSym = nullptr;
 public:
     Luau::BytecodeBuilder *mBuilder;
     // current top of the stack, per-function

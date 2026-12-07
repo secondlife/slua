@@ -3542,6 +3542,156 @@ TEST_CASE_FIXTURE(SLuaFixture, "SLExecutor state change survives serialization")
     }
 }
 
+TEST_CASE_FIXTURE(SLuaFixture, "SLExecutor LSL state change in a function defers to handler end")
+{
+    TestScript ts(R"(
+        integer change() {
+            if (TRUE) state other;
+            return 13;
+        }
+        default {
+            state_entry() {
+                integer r = change();
+                print("after r=" + (string)r);
+            }
+        }
+        state other {
+            state_entry() {
+                print("in_other");
+            }
+        }
+    )", true);
+    ts.start();
+    Script& exec = ts.exec;
+
+    // `state` only returns from the function, the handler runs on to its end
+    RunResult result = dispatch(exec, LSLEvent::StateEntry, HandlerRunStatus::StateChange);
+    CHECK(result.newState == 1);
+    checkCapture(ts.host.printed, {"after r=0"});
+    CHECK(exec.isStateChangePending());
+
+    exec.nextState();
+    dispatch(exec, LSLEvent::StateEntry);
+    checkCapture(ts.host.printed, {"after r=0", "in_other"});
+}
+
+TEST_CASE_FIXTURE(SLuaFixture, "SLExecutor LSL state change to the current state is ignored")
+{
+    SUBCASE("it doesn't displace an earlier target")
+    {
+        TestScript ts(R"(
+            to_other() {
+                if (TRUE) state other;
+            }
+            to_default() {
+                if (TRUE) state default;
+            }
+            default {
+                state_entry() {
+                    to_other();
+                    to_default();
+                    print("finished");
+                }
+            }
+            state other {
+                state_entry() {}
+            }
+        )", true);
+        ts.start();
+
+        RunResult result = dispatch(ts.exec, LSLEvent::StateEntry, HandlerRunStatus::StateChange);
+        CHECK(result.newState == 1);
+        checkCapture(ts.host.printed, {"finished"});
+    }
+
+    SUBCASE("on its own it just ends the handler")
+    {
+        TestScript ts(R"(
+            default {
+                state_entry() {
+                    state default;
+                    print("unreachable");
+                }
+                state_exit() {
+                    print("leaving");
+                }
+            }
+        )", true);
+        ts.start();
+        Script& exec = ts.exec;
+
+        dispatch(exec, LSLEvent::StateEntry);
+        CHECK_FALSE(exec.isStateChangePending());
+        CHECK(exec.getCurrentEvents() == 0);
+        CHECK(ts.host.printed.empty());
+    }
+}
+
+TEST_CASE_FIXTURE(SLuaFixture, "SLExecutor LSL later state change wins")
+{
+    TestScript ts(R"(
+        to_other() {
+            if (TRUE) state other;
+        }
+        default {
+            state_entry() {
+                to_other();
+                state third;
+            }
+        }
+        state other {
+            state_entry() {}
+        }
+        state third {
+            state_entry() {}
+        }
+    )", true);
+    ts.start();
+
+    RunResult result = dispatch(ts.exec, LSLEvent::StateEntry, HandlerRunStatus::StateChange);
+    CHECK(result.newState == 2);
+}
+
+TEST_CASE_FIXTURE(SLuaFixture, "SLExecutor LSL deferred state change survives preemption")
+{
+    TestScript ts(R"(
+        to_other() {
+            if (TRUE) state other;
+        }
+        default {
+            state_entry() {
+                to_other();
+                integer i = 0;
+                while (i < 100000) {
+                    i = i + 1;
+                }
+                print("done");
+            }
+            state_exit() {
+                print("leaving");
+            }
+        }
+        state other {
+            state_entry() {}
+        }
+    )", true);
+    ts.start();
+    Script& exec = ts.exec;
+
+    ts.host.clock_step = 0.001;
+    dispatch(exec, LSLEvent::StateEntry, HandlerRunStatus::Preempted, nullptr, nullptr, 0.005);
+    REQUIRE(exec.isHandlerActive());
+    // state_exit waits for the handler that asked for the change
+    CHECK(exec.getNextState() == 1);
+    CHECK((exec.getCurrentEvents() & LSLEventBit::StateExit) == 0);
+
+    ts.host.clock_step = 0.0;
+    RunResult result = resume(exec, 1.0, HandlerRunStatus::StateChange);
+    CHECK(result.newState == 1);
+    CHECK(exec.getCurrentEvents() == LSLEventBit::StateExit);
+    checkCapture(ts.host.printed, {"done"});
+}
+
 TEST_CASE_FIXTURE(SLuaFixture, "SLExecutor serialize mid-handler roundtrip")
 {
     TestAsset asset = compileTestAsset(R"(
