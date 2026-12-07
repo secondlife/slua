@@ -462,12 +462,17 @@ TEST_CASE("Bitwise")
                 case 4: expected = 3; break;
                 case 5: expected = 6; break;
                 case 6: expected = 0xF; break;
+                case 7: expected = 1; break;
+                case 8: expected = INT32_MIN; break;
+                case 9: expected = 4; break;
+                case 10: expected = -4; break;
+                case 11: expected = -1; break;
                 default: assert(0);
             }
             CHECK_EQ(actual, expected);
             return -1;
         });
-    CHECK_EQ(YIELD_NUM(state.get()), 7);
+    CHECK_EQ(YIELD_NUM(state.get()), 12);
 }
 
 TEST_CASE("Comparison Operators")
@@ -488,12 +493,20 @@ TEST_CASE("Comparison Operators")
                 case 6: expected = 1; break;
                 case 7: expected = 1; break;
                 case 8: expected = 1; break;
+                case 9: expected = 1; break;
+                case 10: expected = 1; break;
+                case 11: expected = 1; break;
+                case 12: expected = 1; break;
+                case 13: expected = 0; break;
+                case 14: expected = 0; break;
+                case 15: expected = 0; break;
+                case 16: expected = 1; break;
                 default: assert(0);
             }
             CHECK_EQ(actual, expected);
             return -1;
         });
-    CHECK_EQ(YIELD_NUM(state.get()), 9);
+    CHECK_EQ(YIELD_NUM(state.get()), 17);
 }
 
 TEST_CASE("Self Assign Comparison")

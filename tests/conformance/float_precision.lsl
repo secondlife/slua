@@ -121,6 +121,13 @@ default
         huge = 2147483520.0;
         checkTruth("float->int just under boundary", ((integer)huge) == 2147483520);
 
+        // A float->int cast narrows a float64 temporary to float32 first
+        float seven_tenths = 0.7;
+        checkTruth("float->int narrows product", ((integer)(seven_tenths * 10.0)) == 7);
+        integer past_f32 = 16777217;
+        float zero = 0.0;
+        checkTruth("float->int narrows sum", ((integer)(past_f32 + zero)) == F32_MAX);
+
         // This is _also_ not meant to roundtrip correctly. Mono has very janky precision when using the
         // F<n> format specifier, we need to replicate it. We've ported some of the Mono NumberFormatter
         // code to C++ for this purpose.

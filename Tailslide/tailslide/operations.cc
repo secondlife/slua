@@ -87,14 +87,15 @@ LSLConstant *TailslideOperationBehavior::operation(
       int ov = ((LSLIntegerConstant *) other_const)->getValue();
       int nv;
       switch (operation) {
+        // Wrap like the runtime does, signed overflow is undefined here
         case '+':
-          nv = value + ov;
+          nv = (int32_t)((uint32_t)value + (uint32_t)ov);
           break;
         case '-':
-          nv = value - ov;
+          nv = (int32_t)((uint32_t)value - (uint32_t)ov);
           break;
         case '*':
-          nv = value * ov;
+          nv = (int32_t)((uint32_t)value * (uint32_t)ov);
           break;
         case '/':
           RET_IF_ZERO(ov);
@@ -128,11 +129,12 @@ LSLConstant *TailslideOperationBehavior::operation(
         case '<':
           nv = value < ov;
           break;
+        // Mono only looks at the low 5 bits of the shift count
         case OP_SHIFT_LEFT:
-          nv = value << ov;
+          nv = (int32_t)((uint32_t)value << (ov & 31));
           break;
         case OP_SHIFT_RIGHT:
-          nv = value >> ov;
+          nv = value >> (ov & 31);
           break;
         case OP_BOOLEAN_AND:
           nv = value && ov;
@@ -222,10 +224,11 @@ LSLConstant *TailslideOperationBehavior::operation(
           return _mAllocator->newTracked<LSLIntegerConstant>(value > (F64) ov);
         case '<':
           return _mAllocator->newTracked<LSLIntegerConstant>(value < (F64) ov);
+        // "not less" and "not greater", so both are true against NaN
         case OP_GEQ:
-          return _mAllocator->newTracked<LSLIntegerConstant>(value >= (F64) ov);
+          return _mAllocator->newTracked<LSLIntegerConstant>(!(value < (F64) ov));
         case OP_LEQ:
-          return _mAllocator->newTracked<LSLIntegerConstant>(value <= (F64) ov);
+          return _mAllocator->newTracked<LSLIntegerConstant>(!(value > (F64) ov));
         case OP_BOOLEAN_AND:
           return _mAllocator->newTracked<LSLIntegerConstant>(value != 0.0 && ov);
         case OP_BOOLEAN_OR:
@@ -260,10 +263,11 @@ LSLConstant *TailslideOperationBehavior::operation(
           return _mAllocator->newTracked<LSLIntegerConstant>(value > ov);
         case '<':
           return _mAllocator->newTracked<LSLIntegerConstant>(value < ov);
+        // "not less" and "not greater", so both are true against NaN
         case OP_GEQ:
-          return _mAllocator->newTracked<LSLIntegerConstant>(value >= ov);
+          return _mAllocator->newTracked<LSLIntegerConstant>(!(value < ov));
         case OP_LEQ:
-          return _mAllocator->newTracked<LSLIntegerConstant>(value <= ov);
+          return _mAllocator->newTracked<LSLIntegerConstant>(!(value > ov));
         case OP_EQ:
           return _mAllocator->newTracked<LSLIntegerConstant>(value == ov);
         case OP_NEQ:

@@ -11,6 +11,16 @@ checkTruth(string name, integer val)
     }
 }
 
+integer paramPostIncr(integer p)
+{
+    return p++ + p;
+}
+
+integer paramAssign(integer p)
+{
+    return (p = 5) + p;
+}
+
 default {
   state_entry() {
     float f = 2.0;
@@ -66,5 +76,17 @@ default {
     r.s = counter4++;
     checkTruth("quat no double eval", counter4 == 21);
     checkTruth("quat stores correct value", r.s == 20.0);
+
+    // The right side is read first, so a mutation on the left mustn't show through it
+    integer a = 1;
+    checkTruth("compare after assign", ((a = 2) == a) == FALSE);
+    a = 1;
+    checkTruth("compare after postincr", (a++ == a) == TRUE);
+    a = 1;
+    checkTruth("greater-than after assign", ((a = 2) > a) == TRUE);
+    a = 0;
+    checkTruth("and after assign", ((a = 2) && a) == FALSE);
+    checkTruth("param after postincr", paramPostIncr(1) == 2);
+    checkTruth("param after assign", paramAssign(1) == 6);
   }
 }

@@ -457,7 +457,7 @@ reentry:
                 {
                     // float -> int (matches lsl_cast())
                     LUAU_ASSERT(ttisnumber(rb));
-                    setintvalue(ra, lsl_float_to_int(nvalue(rb)));
+                    setintvalue(ra, lsl_float_to_int((float)nvalue(rb)));
                 }
                 VM_NEXT();
             }

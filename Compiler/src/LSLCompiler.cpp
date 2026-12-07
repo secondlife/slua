@@ -154,6 +154,15 @@ bool LuauResourceVisitor::visit(LSLUnaryExpression *un_expr)
     return true;
 }
 
+/// bit32's shifts only agree with LSL's for a count of 0-31, anything else needs LSL's own.
+static bool isInRangeShiftCount(LSLExpression *count_expr)
+{
+    if (count_expr->getNodeSubType() != NODE_CONSTANT_EXPRESSION || count_expr->getIType() != LST_INTEGER)
+        return false;
+    auto *count = (LSLIntegerConstant *)((LSLConstantExpression *)count_expr)->getConstantValue();
+    return count->getValue() >= 0 && count->getValue() <= 31;
+}
+
 bool LuauResourceVisitor::visit(LSLBinaryExpression *bin_expr)
 {
     if (!_mCurrentFunc)
@@ -174,12 +183,28 @@ bool LuauResourceVisitor::visit(LSLBinaryExpression *bin_expr)
             _mCurrentFunc->needed_import_strings.insert("bxor");
             break;
         case OP_SHIFT_LEFT:
-            _mCurrentFunc->needed_import_strings.insert("bit32");
-            _mCurrentFunc->needed_import_strings.insert("lshift");
+            if (isInRangeShiftCount(bin_expr->getRHS()))
+            {
+                _mCurrentFunc->needed_import_strings.insert("bit32");
+                _mCurrentFunc->needed_import_strings.insert("lshift");
+            }
+            else
+            {
+                _mCurrentFunc->needed_import_strings.insert("lsl");
+                _mCurrentFunc->needed_import_strings.insert("shift_left");
+            }
             break;
         case OP_SHIFT_RIGHT:
-            _mCurrentFunc->needed_import_strings.insert("bit32");
-            _mCurrentFunc->needed_import_strings.insert("arshift");
+            if (isInRangeShiftCount(bin_expr->getRHS()))
+            {
+                _mCurrentFunc->needed_import_strings.insert("bit32");
+                _mCurrentFunc->needed_import_strings.insert("arshift");
+            }
+            else
+            {
+                _mCurrentFunc->needed_import_strings.insert("lsl");
+                _mCurrentFunc->needed_import_strings.insert("shift_right");
+            }
             break;
         case OP_MUL_ASSIGN:
             _mCurrentFunc->needed_import_strings.insert("lsl");
@@ -1398,7 +1423,12 @@ bool LuauVisitor::visit(LSLBinaryExpression* bin_expr)
 
     bool need_rhs_copy = false;
 
-    if (rhs->getNodeSubType() == NODE_LVALUE_EXPRESSION)
+    // evalExprToSourceReg() looks through the same conversion to get at an lvalue's register
+    auto *rhs_lval_expr = rhs;
+    if (rhs->getNodeSubType() == NODE_BOOL_CONVERSION_EXPRESSION && rhs->getChild(0)->getIType() == LST_INTEGER)
+        rhs_lval_expr = (LSLExpression *)rhs->getChild(0);
+
+    if (rhs_lval_expr->getNodeSubType() == NODE_LVALUE_EXPRESSION)
     {
         // Oh boy. So in LSL you can do bananas things like `((f = 2.0) + f)`.
         // Due to LSL's operation order, you have to check if anything on the right-hand
@@ -1407,13 +1437,11 @@ bool LuauVisitor::visit(LSLBinaryExpression* bin_expr)
         // mutated in the lhs, we could end up with the wrong result. Keep track of
         // cases where we _need_ an rhs copy.
 
-        // NOTE: We don't currently need to do this for `f++` because we don't currently
-        // do LOP_MOVE elision in that case, but there should be tests for this.
-        auto *lval = (LSLLValueExpression *)rhs;
-        auto *rhs_sym = rhs->getSymbol();
-        if (rhs_sym->getSubType() == SYM_LOCAL && !lval->getMember())
+        auto *lval = (LSLLValueExpression *)rhs_lval_expr;
+        auto *rhs_sym = lval->getSymbol();
+        if (rhs_sym->getSubType() != SYM_GLOBAL && !lval->getMember())
         {
-            // We only need to do this if this is a local and we don't use an accessor.
+            // We only need to do this if it lives in a register and we don't use an accessor.
             LuauLValueMutationVisitor mutation_visitor {};
             lhs->visit(&mutation_visitor);
 
@@ -1599,10 +1627,11 @@ bool LuauVisitor::visit(LSLBinaryExpression* bin_expr)
         case OP_EQ: luau_op = LOP_JUMPIFEQ; break;
         case OP_NEQ: luau_op = LOP_JUMPIFNOTEQ; break;
         case OP_LESS: luau_op = LOP_JUMPIFLT; break;
-        case OP_LEQ: luau_op = LOP_JUMPIFLE; break;
         // This is necessary to deal with NaN comparison correctly :(
         case OP_GREATER: luau_op = LOP_JUMPIFLT; swap_regs = true; break;
-        case OP_GEQ: luau_op = LOP_JUMPIFLE; swap_regs = true; break;
+        // Mono has these as "not greater" and "not less", so both are true against NaN
+        case OP_LEQ: luau_op = LOP_JUMPIFNOTLT; swap_regs = true; break;
+        case OP_GEQ: luau_op = LOP_JUMPIFNOTLT; break;
         default:
             break;
     }
@@ -1611,6 +1640,12 @@ bool LuauVisitor::visit(LSLBinaryExpression* bin_expr)
     {
         // Visit RHS first because LSL is awful
         uint8_t rhs_reg = evalExprToSourceReg(rhs);
+        if (need_rhs_copy)
+        {
+            uint8_t new_rhs_reg = allocReg(rhs);
+            mBuilder->emitABC(LOP_MOVE, new_rhs_reg, rhs_reg, 0);
+            rhs_reg = new_rhs_reg;
+        }
         uint8_t lhs_reg = evalExprToSourceReg(lhs);
 
         if (swap_regs)
@@ -1643,6 +1678,7 @@ bool LuauVisitor::visit(LSLBinaryExpression* bin_expr)
     }
 
     // Now handle bitwise operators
+    const char* bitwise_module = "bit32";
     const char* bitwise_method = nullptr;
     switch(op)
     {
@@ -1656,13 +1692,19 @@ bool LuauVisitor::visit(LSLBinaryExpression* bin_expr)
             break;
     }
 
+    if ((op == OP_SHIFT_LEFT || op == OP_SHIFT_RIGHT) && !isInRangeShiftCount(rhs))
+    {
+        bitwise_module = "lsl";
+        bitwise_method = (op == OP_SHIFT_LEFT) ? "shift_left" : "shift_right";
+    }
+
     if (bitwise_method != nullptr)
     {
         // TODO: FASTCALL for these?
         auto func_reg = target_reg;
         if (expected_target != -1)
             func_reg = allocReg(bin_expr);
-        pushImport(func_reg, "bit32", bitwise_method);
+        pushImport(func_reg, bitwise_module, bitwise_method);
 
         // We need to evaluate right to left, but arguments need to be left to right.
         // Pre-allocate a place for the arguments

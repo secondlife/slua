@@ -283,7 +283,8 @@ static int lsl_cast_value(lua_State* L, const TValue* orig_val, LSLIType to_lsl_
             {
                 case LSLIType::LST_INTEGER:
                 {
-                    setintvalue(&new_tv, lsl_float_to_int(nvalue(val)));
+                    // Mono's cast takes a float32, so a float64 temporary is narrowed first
+                    setintvalue(&new_tv, lsl_float_to_int((float)nvalue(val)));
                     break;
                 }
                 case LSLIType::LST_STRING:
@@ -622,6 +623,23 @@ static int lsl_change_state(lua_State *L)
         luaL_error(L, "state changes are not supported here");
     sl_state->changeStateCb(L, new_state);
     return 0;
+}
+
+// Mono only looks at the low 5 bits of a shift count
+static int lsl_shift_left(lua_State *L)
+{
+    uint32_t val = (uint32_t)luaL_checkinteger(L, 1);
+    int count = luaL_checkinteger(L, 2) & 31;
+    luaSL_pushinteger(L, (int32_t)(val << count));
+    return 1;
+}
+
+static int lsl_shift_right(lua_State *L)
+{
+    int32_t val = luaL_checkinteger(L, 1);
+    int count = luaL_checkinteger(L, 2) & 31;
+    luaSL_pushinteger(L, val >> count);
+    return 1;
 }
 
 static int lsl_replace_axis(lua_State *L)
@@ -1451,6 +1469,8 @@ static const luaL_Reg lsllib[] = {
     {"is_key_truthy", lsl_is_key_truthy},
     {"replace_axis", lsl_replace_axis},
     {"change_state", lsl_change_state},
+    {"shift_left", lsl_shift_left},
+    {"shift_right", lsl_shift_right},
     {NULL, NULL},
 };
 
