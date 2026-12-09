@@ -33,7 +33,6 @@ using namespace Luau;
 using namespace Luau::Executor;
 
 LUAU_FASTFLAG(SLuaEagerWeakClear)
-LUAU_FASTFLAG(LuauCoroutineFinally)
 
 // Wraps bytes the caller supplies, which no compiler need have produced, and
 // can declare a charged size the payload doesn't match. Tests that just want a
@@ -3150,7 +3149,6 @@ TEST_CASE_FIXTURE(SLuaFixture, "SLExecutor guards engine threads from coroutine 
     }
     SUBCASE("finally")
     {
-        ScopedFastFlag coroutine_finally{FFlag::LuauCoroutineFinally, true};
         TestScript ts(R"(
             local ok, err = pcall(coroutine.finally, coroutine.running(), function() end)
             print(`{ok}:{string.match(err, "coroutine is not accessible")}`)
