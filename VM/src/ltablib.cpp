@@ -16,8 +16,6 @@
 // ServerLua: yieldable table.sort
 #include "lyieldablemacros.h"
 
-LUAU_DYNAMIC_FASTFLAGVARIABLE(LuauTableFindImprovement, false)
-
 static int foreachi(lua_State* L)
 {
     luaL_checktype(L, 1, LUA_TTABLE);
@@ -872,7 +870,7 @@ static int tcreate(lua_State* L)
 }
 
 // ServerLua: made this yieldable due to __eq hooks. Upstream's
-// LuauTableFindImprovement / luaH_rawfind version was dropped intentionally.
+// luaH_rawfind version was dropped intentionally.
 DEFINE_YIELDABLE(tfind, 0)
 {
     YIELDABLE_RETURNS_DEFAULT;

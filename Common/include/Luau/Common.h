@@ -232,7 +232,6 @@ struct FValueVersionSetter
 #define SLUA_REQUIRED_FFLAGS(X) \
     X("LuauSandboxFreezesVectorMetatable") \
     X("FixMathNoisePrecision") \
-    X("LuauLoadRemapOptionalUserdata") \
     X("LuauPcallErrorContinuationReentry")
 
 namespace Luau
