@@ -119,6 +119,7 @@ if(LUAU_BUILD_TESTS)
     add_executable(Luau.UnitTest)
     add_executable(Luau.Conformance)
     add_executable(Luau.CLI.Test)
+    add_executable(Luau.PropTest)
 endif()
 
 if(LUAU_BUILD_WEB)
@@ -388,7 +389,13 @@ if(LUAU_BUILD_TESTS)
     target_compile_definitions(Luau.UnitTest PRIVATE DOCTEST_CONFIG_DOUBLE_STRINGIFY DOCTEST_CONFIG_USE_STD_HEADERS)
     # ServerLua: tailslide's tests use bare includes rooted at Tailslide/tailslide
     target_include_directories(Luau.UnitTest PRIVATE extern Tailslide/tailslide)
-    target_link_libraries(Luau.UnitTest PRIVATE Luau.Analysis Luau.Bytecode Luau.Compiler Luau.CodeGen)
+    target_link_libraries(Luau.UnitTest PRIVATE Luau.Analysis Luau.Bytecode Luau.Compiler Luau.CodeGen Luau.VM)
+
+    target_compile_options(Luau.PropTest PRIVATE ${LUAU_OPTIONS})
+    target_compile_definitions(Luau.PropTest PRIVATE DOCTEST_CONFIG_USE_STD_HEADERS)
+    target_include_directories(Luau.PropTest PRIVATE extern extern/rapidcheck/include)
+    # ServerLua: the shared tests/main.cpp initializes tailslide
+    target_link_libraries(Luau.PropTest PRIVATE Luau.Analysis Luau.CodeGen libtailslide)
 
     target_compile_options(Luau.Conformance PRIVATE ${LUAU_OPTIONS})
     target_compile_definitions(Luau.Conformance PRIVATE DOCTEST_CONFIG_DOUBLE_STRINGIFY DOCTEST_CONFIG_USE_STD_HEADERS)

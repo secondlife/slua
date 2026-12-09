@@ -10,21 +10,18 @@
 #include "lfunc.h"
 #include "lgc.h"
 #include "ldo.h"
+#include "lmem.h"
 #include "ltm.h"
 #include "ludata.h"
 #include "lvm.h"
 #include "lnumutils.h"
 #include "lbuffer.h"
-#include "lmem.h"
 #include "lgcgraph.h"
 #include "llsl.h"
-
-#include "lvector.h"
 
 #include <string.h>
 
 LUAU_FASTFLAG(LuauGcTraceUdata)
-LUAU_FASTFLAGVARIABLE(LuauCoroutineFinally)
 LUAU_FASTFLAG(LuauLoadExplicitGcDisable)
 LUAU_FASTFLAG(LuauSaltedInterningTable)
 
@@ -1372,8 +1369,6 @@ int lua_costatus(lua_State* L, lua_State* co)
 
 int lua_hasfinalizers(lua_State* L)
 {
-    LUAU_ASSERT(FFlag::LuauCoroutineFinally);
-
     return L->finalizers ? 1 : 0;
 }
 
@@ -1421,8 +1416,6 @@ static int runfinalizercont(lua_State* L, int status)
 
 void lua_pushfinalizerfunction(lua_State* L, lua_State* co, int toclose)
 {
-    LUAU_ASSERT(FFlag::LuauCoroutineFinally);
-
     api_check(L, L->status == LUA_OK);
     api_check(L, co != nullptr && co != L);
     api_check(L, L->global == co->global);
@@ -1446,8 +1439,6 @@ void lua_pushfinalizerfunction(lua_State* L, lua_State* co, int toclose)
 
 void lua_addfinalizer(lua_State* L, lua_State* co, int idx)
 {
-    LUAU_ASSERT(FFlag::LuauCoroutineFinally);
-
     api_check(L, co != nullptr);
     api_check(L, !lua_isnoneornil(L, idx));
 

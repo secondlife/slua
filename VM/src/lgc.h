@@ -59,6 +59,8 @@
 #define FIXEDBIT 3
 #define WHITEBITS bit2mask(WHITE0BIT, WHITE1BIT)
 
+#define maskmarks cast_byte(~(bitmask(BLACKBIT) | WHITEBITS))
+
 // ServerLua: transient mark used only by the user reachability walk
 //  (luaC_enumreachableuserallocs). Set during a walk and cleared before it
 //  returns, actual GC should never see this.

@@ -34,4 +34,4 @@ __pycache__
 *.tar.bz2
 
 # Golden-test captured outputs for user debugging
-*.output.tmp
+*.golden.toml.tmp
