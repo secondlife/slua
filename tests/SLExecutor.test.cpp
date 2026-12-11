@@ -3158,6 +3158,148 @@ TEST_CASE_FIXTURE(SLuaFixture, "SLExecutor guards engine threads from coroutine 
     }
 }
 
+// A finalizer runs on whichever thread resumed or closed its coroutine, so the
+// quantum can run out inside one
+TEST_CASE_FIXTURE(SLuaFixture, "SLExecutor finalizers survive preemption")
+{
+    TestAsset asset = compileTestAsset(R"(
+        local function spin(n)
+            local total = 0
+            for i = 1, n do
+                total += i
+            end
+            return total
+        end
+
+        local function watch(co, name)
+            coroutine.finally(co, function(status, value)
+                print(`{name} second:{status}:{value}:{spin(200)}`)
+            end)
+            coroutine.finally(co, function(status, value)
+                print(`{name} entered`)
+                print(`{name} first:{status}:{value}:{spin(200)}`)
+            end)
+        end
+
+        local finished = coroutine.create(function()
+            coroutine.yield()
+            return "ret"
+        end)
+        watch(finished, "resume")
+        coroutine.resume(finished)
+        local ok, value = coroutine.resume(finished)
+        print(`resume:{ok}:{value}`)
+
+        local closed = coroutine.create(function()
+            coroutine.yield()
+        end)
+        watch(closed, "close")
+        coroutine.resume(closed)
+        print(`close:{coroutine.close(closed)}`)
+    )");
+
+    TestScript first(asset);
+    first.loadDefaultState();
+    first.host.clock_step = 0.001;
+
+    SUBCASE("in place")
+    {
+        int preemptions = 0;
+        resumeToCompletion(first.exec, 0.003, HandlerRunStatus::Ok, &preemptions);
+        CHECK(preemptions >= 1);
+        checkCapture(first.host.printed, {
+            "resume entered",
+            "resume first:finished:ret:20100",
+            "resume second:finished:ret:20100",
+            "resume:true:ret",
+            "close entered",
+            "close first:cancelled:nil:20100",
+            "close second:cancelled:nil:20100",
+            "close:true",
+        });
+    }
+    SUBCASE("across a round trip")
+    {
+        // Stop at the first preemption after a finalizer has started
+        while (first.host.printed.empty())
+        {
+            first.exec.setSleep(0.0f);
+            resume(first.exec, 0.003, HandlerRunStatus::Preempted);
+        }
+        checkCapture(first.host.printed, {"resume entered"});
+
+        std::string payload = serialize(first.exec);
+
+        TestScript second(asset);
+        restore(second.exec, payload);
+        resumeToCompletion(second.exec, 1.0);
+        checkCapture(second.host.printed, {
+            "resume first:finished:ret:20100",
+            "resume second:finished:ret:20100",
+            "resume:true:ret",
+            "close entered",
+            "close first:cancelled:nil:20100",
+            "close second:cancelled:nil:20100",
+            "close:true",
+        });
+    }
+}
+
+// Finalizers that return without yielding are chained on the C stack, outside
+// the VM's C call accounting. The memory limit is what bounds the chain.
+TEST_CASE_FIXTURE(SLuaFixture, "SLExecutor finalizer chain depth")
+{
+    TestScript ts(R"(
+        local co = coroutine.create(function() end)
+        for i = 1, 4000 do
+            coroutine.finally(co, type)
+        end
+        print(`{coroutine.resume(co)}`)
+    )");
+    ts.loadDefaultState();
+    resumeToCompletion(ts.exec, 1.0);
+    checkCapture(ts.host.printed, {"true"});
+}
+
+// A wrapped coroutine can't run its finalizers, and they must not run later
+// from coroutine.close() either
+TEST_CASE_FIXTURE(SLuaFixture, "SLExecutor wrapped coroutine drops its finalizers")
+{
+    const char* prelude = R"(
+        local function attempt(body)
+            local co
+            local wrapped = coroutine.wrap(function()
+                co = coroutine.running()
+                coroutine.yield()
+                return body()
+            end)
+            wrapped()
+
+            local ran = false
+            coroutine.finally(co, function()
+                ran = true
+            end)
+
+            local ok, err = pcall(wrapped)
+            print(`{ok}:{string.match(err, "cannot run finalizers from a wrapped coroutine")}`)
+            print(`{(coroutine.close(co))}:{ran}`)
+        end
+    )";
+
+    SUBCASE("finished body")
+    {
+        TestScript ts((std::string(prelude) + "attempt(function() return 1 end)").c_str());
+        ts.start();
+        checkCapture(ts.host.printed, {"false:cannot run finalizers from a wrapped coroutine", "true:false"});
+    }
+    SUBCASE("errored body")
+    {
+        TestScript ts((std::string(prelude) + "attempt(function() error('wrap error') end)").c_str());
+        ts.start();
+        checkCapture(ts.host.printed, {"false:cannot run finalizers from a wrapped coroutine", "false:false"});
+    }
+}
+
 TEST_CASE_FIXTURE(SLuaFixture, "SLExecutor faulting LSL constructor")
 {
     // Compiled LSL should never error during construction, but the engine

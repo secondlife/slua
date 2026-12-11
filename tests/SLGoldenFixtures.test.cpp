@@ -199,6 +199,16 @@ static const GoldenScenario kGoldenScenarios[] = {
             dispatch(ts.exec, LSLEvent::MovingStart);
             checkCapture(ts.host.printed, {"counter ok", "table ok", "buffer ok", "vector ok", "coroutine ok", "upvalue ok"});
         }},
+    {"pending-finalizer",
+        [](TestScript& ts)
+        {
+            ts.start();
+        },
+        [](TestScript& ts)
+        {
+            dispatch(ts.exec, LSLEvent::MovingStart);
+            checkCapture(ts.host.printed, {"coroutine ok", "finalizers ok"});
+        }},
     {"yielded-main",
         [](TestScript& ts)
         {

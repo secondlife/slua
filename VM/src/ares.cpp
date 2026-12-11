@@ -187,7 +187,6 @@ typedef uint64_t ares_size_t;
 #define ERIS_ERR_TABLE_COUNT "table had a different key count after "\
                                 "deserialize, expected %d, got %d"
 #define ERIS_ERR_THREAD "cannot persist currently running thread"
-#define ERIS_ERR_FINALIZERS "cannot persist coroutine finalizers"
 #define ERIS_ERR_THREADCI "invalid callinfo"
 #define ERIS_ERR_UPVAL_IDX "invalid upvalue index %d"
 #define ERIS_ERR_THREADCTX "bad C continuation function"
@@ -418,7 +417,8 @@ static const lua_Number kHeaderNumber = (lua_Number)-1.234567890;
  * BLOCK_REQUIRED for it. To add one: define the id, OR its bit into
  * kAresFeaturesSupported, bump ARES_FORMAT_MINOR, and add a golden fixture. */
 enum AresFeature : uint8_t {
-  /* ARES_FEATURE_EXAMPLE = 0, */
+  /* A thread's pending coroutine.finally() callbacks */
+  ARES_FEATURE_THREAD_FINALIZERS = 0,
 
   /* Test-only, never required, so they sit past the ids the required mask
    * can name. UTAG_ARES_TEST's, see p_userdata: */
@@ -433,7 +433,7 @@ enum AresFeature : uint8_t {
 
 /* The features this build implements: the most a reader can be asked to
  * require. */
-static const uint64_t kAresFeaturesSupported = 0;
+static const uint64_t kAresFeaturesSupported = ARES_FEATURE_BIT(ARES_FEATURE_THREAD_FINALIZERS);
 
 /* Records that carry a length prefix: the VM-shaped ones whose layout tracks
  * the VM. Strings and buffers are self-delimiting, scalars never grow. Class
@@ -2883,12 +2883,6 @@ p_thread(Info *info) {                                          /* ... thread */
     return; /* not reached */
   }
 
-  // The format doesn't carry coroutine.finally() callbacks yet, refuse rather than drop them.
-  if (thread->finalizers != nullptr) {
-    eris_error(info, ERIS_ERR_FINALIZERS);
-    return; /* not reached */
-  }
-
   /* Persist the globals table for the thread */
   lua_getfenv(info->L, -1);                                  /* ... thread gt */
   persist(info);
@@ -3078,6 +3072,17 @@ p_thread(Info *info) {                                          /* ... thread */
   WRITE_VALUE(0, ares_size_t);
   lua_pop(info->L, 1);                                          /* ... thread */
   poppath(info);
+
+  // Pending coroutine.finally() callbacks. Required: the table takes a reference number.
+  if (thread->finalizers != nullptr) {
+    BlockWriter blk(info, ARES_FEATURE_THREAD_FINALIZERS, BLOCK_REQUIRED);
+    pushpath(info, ".finalizers");
+    sethvalue(info->L, info->L->top, thread->finalizers);
+    eris_incr_top(info->L);                                 /* ... thread tbl */
+    persist(info);
+    lua_pop(info->L, 1);                                        /* ... thread */
+    poppath(info);
+  }
   eris_assert(lua_type(info->L, -1) == LUA_TTHREAD);
 }
 
@@ -3442,6 +3447,20 @@ u_thread(Info *info) {                                                 /* ... */
     UNLOCK(thread);
   }
   poppath(info);
+
+  for (uint8_t feature : blocks(info)) {
+    switch (feature) {
+      case ARES_FEATURE_THREAD_FINALIZERS:
+        pushpath(info, ".finalizers");
+        unpersist(info);                                    /* ... thread tbl */
+        eris_checktype(info, -1, LUA_TTABLE);
+        thread->finalizers = hvalue(info->L->top - 1);
+        luaC_objbarrier(info->L, thread, thread->finalizers);
+        lua_pop(info->L, 1);                                    /* ... thread */
+        poppath(info);
+        break;
+    }
+  }
 
   luaC_threadbarrier(thread);
 

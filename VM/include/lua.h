@@ -820,7 +820,7 @@ static void populateperms(lua_State *L, bool forUnpersist)
 
 // Ares stream format versions
 #define ARES_FORMAT_MAJOR 7
-#define ARES_FORMAT_MINOR 0
+#define ARES_FORMAT_MINOR 1
 #define ARES_MIN_SUPPORTED_MAJOR 7
 
 LUA_API lua_State *eris_make_forkserver(lua_State *Lsrc);
