@@ -1,5 +1,5 @@
-local perms = {[coroutine.yield]="yield", [coroutine.wrap]="wrap", [coroutine.resume]="resume", [assert]="assert", [table.create]="table.create", [unpack]="unpack", [error]="error"}
-local uperms = {yield=coroutine.yield, wrap=coroutine.wrap, resume=coroutine.resume, assert=assert, ["table.create"]=table.create, unpack=unpack, error=error}
+local perms = {[coroutine.yield]="yield", [coroutine.wrap]="wrap", [coroutine.resume]="resume", [assert]="assert", [table.create]="table.create", [unpack]="unpack", [error]="error", [coroutine.create]="create", [coroutine.close]="close", [coroutine.finally]="finally"}
+local uperms = {yield=coroutine.yield, wrap=coroutine.wrap, resume=coroutine.resume, assert=assert, ["table.create"]=table.create, unpack=unpack, error=error, create=coroutine.create, close=coroutine.close, finally=coroutine.finally}
 
 
 -- so we can run these tests with eris too
@@ -226,6 +226,90 @@ do
     assert(result == 4999, `expected 4999, got {result}`)
     -- We can have GC now :)
     collectgarbage("restart")
+end
+
+-- pending coroutine.finally() callbacks travel with their coroutine
+do
+    local function make(body)
+        local log = {}
+        local co = coroutine.create(body)
+        coroutine.finally(co, function(status, a, b)
+            log[#log + 1] = `first:{status}:{a}:{b}`
+        end)
+        coroutine.finally(co, function(status, a, b)
+            log[#log + 1] = `second:{status}:{a}:{b}`
+        end)
+        coroutine.resume(co)
+        return unpack(ares.unpersist(uperms, ares.persist(perms, {co, log})))
+    end
+
+    local function assert_log(log, first, second)
+        assert(#log == 2, `expected 2 finalizer runs, got {#log}`)
+        assert(log[1] == first, `expected {first}, got {log[1]}`)
+        assert(log[2] == second, `expected {second}, got {log[2]}`)
+    end
+
+    local co, log = make(function()
+        coroutine.yield()
+        return 1, 2
+    end)
+    local ok, a, b = coroutine.resume(co)
+    assert(ok and a == 1 and b == 2)
+    assert_log(log, "second:finished:1:2", "first:finished:1:2")
+
+    co, log = make(function()
+        coroutine.yield()
+        error("boom", 0)
+    end)
+    local ok, err = coroutine.resume(co)
+    assert(not ok and err == "boom")
+    assert_log(log, "second:error:boom:nil", "first:error:boom:nil")
+
+    co, log = make(function()
+        coroutine.yield()
+    end)
+    assert(coroutine.close(co))
+    assert_log(log, "second:cancelled:nil:nil", "first:cancelled:nil:nil")
+end
+
+-- a finalizer that yields suspends whoever resumed or closed its coroutine,
+-- with the rest of the finalizers still owed
+do
+    local function make(finish)
+        local log = {}
+        local outer = coroutine.create(function()
+            local inner = coroutine.create(function()
+                coroutine.yield()
+                return 1, 2
+            end)
+            coroutine.finally(inner, function(status, a, b)
+                log[#log + 1] = `last:{status}:{a}:{b}`
+            end)
+            coroutine.finally(inner, function(status, a, b)
+                coroutine.yield("in finalizer")
+                log[#log + 1] = `yielded:{status}:{a}:{b}`
+            end)
+            coroutine.resume(inner)
+            return finish(inner)
+        end)
+        local ok, where = coroutine.resume(outer)
+        assert(ok and where == "in finalizer")
+        return unpack(ares.unpersist(uperms, ares.persist(perms, {outer, log})))
+    end
+
+    local outer, log = make(function(inner)
+        return coroutine.resume(inner)
+    end)
+    local ok, inner_ok, a, b = coroutine.resume(outer)
+    assert(ok and inner_ok and a == 1 and b == 2)
+    assert(#log == 2 and log[1] == "yielded:finished:1:2" and log[2] == "last:finished:1:2")
+
+    outer, log = make(function(inner)
+        return coroutine.close(inner)
+    end)
+    local ok, closed = coroutine.resume(outer)
+    assert(ok and closed)
+    assert(#log == 2 and log[1] == "yielded:cancelled:nil:nil" and log[2] == "last:cancelled:nil:nil")
 end
 
 print('OK')
