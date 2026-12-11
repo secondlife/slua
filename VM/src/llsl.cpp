@@ -1512,7 +1512,7 @@ constexpr float ONE_PART_IN_A_MILLION = 0.000001f;
 constexpr float FP_MAG_THRESHOLD = 0.0000001f;
 
 // This logic largely copied from indra
-static inline void normalize_quaternion(const float* in, float* out)
+void normalize_quaternion(const float* in, float* out)
 {
     float mag = sqrtf(quaternion_dot(in, in));
     if (mag > FP_MAG_THRESHOLD)

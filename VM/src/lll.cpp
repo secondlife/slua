@@ -1,4 +1,5 @@
 #include <cmath>
+#include <cstdint>
 #include <cstring>
 #include <vector>
 
@@ -843,6 +844,542 @@ static int ll_get_time(lua_State *L)
     return 1;
 }
 
+// Everything from here to the ll_* rotation wrappers is transcribed from indra's
+// llmath (v3math.h, m3math.cpp, llquaternion.cpp).
+// Float vs double intermediates are deliberate.
+
+static constexpr float INDRA_FP_MAG_THRESHOLD = 0.0000001f;
+static constexpr float INDRA_F_APPROXIMATELY_ZERO = 0.00001f;
+static constexpr float INDRA_F_PI = 3.1415926535897932384626433832795f;
+
+// Assumed to resolve to the double overloads in indra
+static inline double indra_cos(float x)
+{
+    return cos((double)x);
+}
+
+static inline double indra_sin(float x)
+{
+    return sin((double)x);
+}
+
+static inline double indra_acos(float x)
+{
+    return acos((double)x);
+}
+
+// x86-64 float -> int64 conversion result for NaN and out-of-range values
+static inline int64_t indra_float_to_s64(float val)
+{
+    if (val >= -9223372036854775808.0f && val < 9223372036854775808.0f)
+        return (int64_t)val;
+    return INT64_MIN;
+}
+
+static float vec3_dot(const float* a, const float* b)
+{
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+
+static void vec3_cross(const float* a, const float* b, float* out)
+{
+    out[0] = a[1] * b[2] - b[1] * a[2];
+    out[1] = a[2] * b[0] - b[2] * a[0];
+    out[2] = a[0] * b[1] - b[0] * a[1];
+}
+
+// LLVector3::normalize
+static float vec3_normalize(float* v)
+{
+    float mag = sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+
+    if (mag > INDRA_FP_MAG_THRESHOLD)
+    {
+        float oomag = 1.f / mag;
+        v[0] *= oomag;
+        v[1] *= oomag;
+        v[2] *= oomag;
+    }
+    else
+    {
+        v[0] = 0.f;
+        v[1] = 0.f;
+        v[2] = 0.f;
+        mag = 0;
+    }
+    return mag;
+}
+
+// LLQuaternion::getMatrix3
+static void quat_to_matrix3(const float* q, float mat[3][3])
+{
+    float xx = q[0] * q[0];
+    float xy = q[0] * q[1];
+    float xz = q[0] * q[2];
+    float xw = q[0] * q[3];
+
+    float yy = q[1] * q[1];
+    float yz = q[1] * q[2];
+    float yw = q[1] * q[3];
+
+    float zz = q[2] * q[2];
+    float zw = q[2] * q[3];
+
+    mat[0][0] = 1.f - 2.f * (yy + zz);
+    mat[0][1] = 2.f * (xy + zw);
+    mat[0][2] = 2.f * (xz - yw);
+
+    mat[1][0] = 2.f * (xy - zw);
+    mat[1][1] = 1.f - 2.f * (xx + zz);
+    mat[1][2] = 2.f * (yz + xw);
+
+    mat[2][0] = 2.f * (xz + yw);
+    mat[2][1] = 2.f * (yz - xw);
+    mat[2][2] = 1.f - 2.f * (xx + yy);
+}
+
+// LLMatrix3::quaternion
+static void matrix3_to_quat(const float mat[3][3], float* out)
+{
+    double tr = mat[0][0] + mat[1][1] + mat[2][2];
+
+    if (tr > 0.f)
+    {
+        double s = sqrt(tr + 1.0);
+        out[3] = float(s / 2.0);
+        s = 0.5 / s;
+        out[0] = float((mat[1][2] - mat[2][1]) * s);
+        out[1] = float((mat[2][0] - mat[0][2]) * s);
+        out[2] = float((mat[0][1] - mat[1][0]) * s);
+    }
+    else
+    {
+        static const int nxt[3] = {1, 2, 0};
+        double q[4];
+
+        int i = 0;
+        if (mat[1][1] > mat[0][0])
+            i = 1;
+        if (mat[2][2] > mat[i][i])
+            i = 2;
+
+        int j = nxt[i];
+        int k = nxt[j];
+
+        double s = sqrt((double)((mat[i][i] - (mat[j][j] + mat[k][k])) + 1.f));
+
+        q[i] = s * 0.5;
+
+        if (s != 0.0)
+            s = 0.5 / s;
+
+        q[3] = (mat[j][k] - mat[k][j]) * s;
+        q[j] = (mat[i][j] + mat[j][i]) * s;
+        q[k] = (mat[i][k] + mat[k][i]) * s;
+
+        // Only this branch normalizes, via LLQuaternion::set()
+        const float unnormalized[4] = {float(q[0]), float(q[1]), float(q[2]), float(q[3])};
+        normalize_quaternion(unnormalized, out);
+    }
+}
+
+// LLMatrix3::orthogonalize
+static void matrix3_orthogonalize(float mat[3][3])
+{
+    float x_axis[3] = {mat[0][0], mat[0][1], mat[0][2]};
+    float y_axis[3] = {mat[1][0], mat[1][1], mat[1][2]};
+    float z_axis[3];
+
+    vec3_normalize(x_axis);
+    float x_dot_y = vec3_dot(x_axis, y_axis);
+    y_axis[0] -= x_axis[0] * x_dot_y;
+    y_axis[1] -= x_axis[1] * x_dot_y;
+    y_axis[2] -= x_axis[2] * x_dot_y;
+    vec3_normalize(y_axis);
+    vec3_cross(x_axis, y_axis, z_axis);
+
+    for (int i = 0; i < 3; ++i)
+    {
+        mat[0][i] = x_axis[i];
+        mat[1][i] = y_axis[i];
+        mat[2][i] = z_axis[i];
+    }
+}
+
+static double find_smallest_degree(double degree)
+{
+    degree = degree - lsl_float_to_int(degree / 360.f) * 360.f;
+    if (degree > 180.0)
+    {
+        degree -= 360.0;
+    }
+    else if (degree <= -180.0)
+    {
+        degree += 360.0;
+    }
+    return degree;
+}
+
+// snap_to_sig_figs with EULER_ANGLE_SIGNIFICANT_DIGITS
+static float snap_to_euler_sig_figs(float degrees)
+{
+    const float scale = 10000000.f;
+
+    float sign = (degrees > 0.f) ? 1.f : -1.f;
+    float snapped = float(indra_float_to_s64(degrees * scale + sign * 0.5f));
+    snapped /= scale;
+
+    return snapped;
+}
+
+static float quantize_radians_in_degree_space(float radians)
+{
+    const double F64_PI = 3.141592653589793238462643383279502884197;
+    const double RADIANS_TO_DEGREES = 180.0 / F64_PI;
+    const double DEGREES_TO_RADIANS = F64_PI / 180.0;
+
+    double degrees = find_smallest_degree(double(radians) * RADIANS_TO_DEGREES);
+    return float(DEGREES_TO_RADIANS * snap_to_euler_sig_figs((float)degrees));
+}
+
+// LLMatrix3::getEulerAngles
+static void matrix3_to_euler(const float mat[3][3], float* out)
+{
+    double angle_x, angle_y, angle_z;
+    double cx, cy, cz;
+    double sx, sz;
+
+    // llclamp
+    double m20 = double(mat[2][0]);
+    if (m20 < -1.0)
+        m20 = -1.0;
+    else if (m20 > 1.0)
+        m20 = 1.0;
+
+    angle_y = asin(m20);
+    cy = cos(angle_y);
+
+    if (fabs(cy) > 0.005)
+    {
+        // no gimbal lock
+        cx = mat[2][2] / cy;
+        sx = -mat[2][1] / cy;
+
+        angle_x = atan2(sx, cx);
+
+        cz = mat[0][0] / cy;
+        sz = -mat[1][0] / cy;
+
+        angle_z = atan2(sz, cz);
+    }
+    else
+    {
+        // gimbal lock
+        angle_x = 0;
+
+        cz = mat[1][1];
+        sz = mat[0][1];
+
+        angle_z = atan2(sz, cz);
+    }
+
+    out[0] = quantize_radians_in_degree_space((float)angle_x);
+    out[1] = quantize_radians_in_degree_space((float)angle_y);
+    out[2] = quantize_radians_in_degree_space((float)angle_z);
+}
+
+// LLMatrix3::setRot(roll, pitch, yaw)
+static void euler_to_matrix3(float roll, float pitch, float yaw, float mat[3][3])
+{
+    roll = quantize_radians_in_degree_space(roll);
+    pitch = quantize_radians_in_degree_space(pitch);
+    yaw = quantize_radians_in_degree_space(yaw);
+
+    double cx = indra_cos(roll);
+    double sx = indra_sin(roll);
+    double cy = indra_cos(pitch);
+    double sy = indra_sin(pitch);
+    double cz = indra_cos(yaw);
+    double sz = indra_sin(yaw);
+
+    double cxsy = cx * sy;
+    double sxsy = sx * sy;
+
+    double m[3][3];
+    m[0][0] = cy * cz;
+    m[1][0] = -cy * sz;
+    m[2][0] = sy;
+    m[0][1] = sxsy * cz + cx * sz;
+    m[1][1] = -sxsy * sz + cx * cz;
+    m[2][1] = -sx * cy;
+    m[0][2] = -cxsy * cz + sx * sz;
+    m[1][2] = cxsy * sz + sx * cz;
+    m[2][2] = cx * cy;
+
+    // Force rows and columns that are nearly a unit axis to be exactly one (DEV-5169)
+    const double ONE_IN_TEN_BILLION = 1.0e-10;
+    for (int i = 0; i < 3; ++i)
+    {
+        for (int j = 0; j < 3; ++j)
+        {
+            double err = fabs(1.0 - fabs(m[i][j]));
+            if (err < ONE_IN_TEN_BILLION)
+            {
+                if (m[i][j] < 0.0)
+                {
+                    m[i][j] = -1.0;
+                }
+                else
+                {
+                    m[i][j] = 1.0;
+                }
+
+                for (int k = 0; k < 3; ++k)
+                {
+                    if (k != i)
+                    {
+                        m[k][j] = 0.0;
+                    }
+                    if (k != j)
+                    {
+                        m[i][k] = 0.0;
+                    }
+                }
+            }
+        }
+    }
+
+    for (int i = 0; i < 3; ++i)
+    {
+        for (int j = 0; j < 3; ++j)
+        {
+            mat[i][j] = float(m[i][j]);
+        }
+    }
+}
+
+// LLQuaternion::setAngleAxis(angle, vec)
+static void angle_axis_to_quat(float angle, const float* vec, float* out)
+{
+    float v[3] = {vec[0], vec[1], vec[2]};
+    vec3_normalize(v);
+
+    angle *= 0.5f;
+    float c = cosf(angle);
+    float s = sinf(angle);
+
+    const float unnormalized[4] = {v[0] * s, v[1] * s, v[2] * s, c};
+    normalize_quaternion(unnormalized, out);
+}
+
+// LLQuaternion::getAngleAxis
+static void quat_to_angle_axis(const float* q, float* angle, float* vec)
+{
+    float cos_a = q[3];
+    if (cos_a > 1.0f)
+        cos_a = 1.0f;
+    if (cos_a < -1.0f)
+        cos_a = -1.0f;
+
+    float sin_a = sqrtf(1.0f - cos_a * cos_a);
+    if (sin_a < 0.0005f)
+    {
+        *angle = 0.f;
+        vec[0] = 0.f;
+        vec[1] = 0.f;
+        vec[2] = 0.f;
+    }
+    else
+    {
+        float one_over_sin_a = 1.f / sin_a;
+        float temp_angle = 2.0f * (float)indra_acos(cos_a);
+        if (temp_angle > INDRA_F_PI)
+        {
+            // Take the other portion of the full rotation and flip the axis
+            temp_angle = 2.f * INDRA_F_PI - temp_angle;
+            one_over_sin_a = -one_over_sin_a;
+        }
+        *angle = temp_angle;
+        vec[0] = q[0] * one_over_sin_a;
+        vec[1] = q[1] * one_over_sin_a;
+        vec[2] = q[2] * one_over_sin_a;
+    }
+}
+
+// LLQuaternion::shortestArc
+static void shortest_arc(const float* a, const float* b, float* out)
+{
+    float vec_a[3] = {a[0], a[1], a[2]};
+    float vec_b[3] = {b[0], b[1], b[2]};
+
+    out[0] = 0.f;
+    out[1] = 0.f;
+    out[2] = 0.f;
+    out[3] = 1.f;
+
+    float vec_a_mag = vec3_normalize(vec_a);
+    float vec_b_mag = vec3_normalize(vec_b);
+    if (vec_a_mag < INDRA_F_APPROXIMATELY_ZERO || vec_b_mag < INDRA_F_APPROXIMATELY_ZERO)
+        return;
+
+    float axis[3];
+    vec3_cross(vec_a, vec_b, axis);
+    float cos_theta = vec3_dot(vec_a, vec_b);
+
+    if (cos_theta > 1.0 - INDRA_F_APPROXIMATELY_ZERO)
+    {
+        // parallel, leave as identity
+    }
+    else if (cos_theta < -1.0 + INDRA_F_APPROXIMATELY_ZERO)
+    {
+        // anti-parallel, rotate 180 degrees around some orthogonal axis
+        float proj_scale = vec_a[0] / vec3_dot(vec_a, vec_a);
+        float ortho_axis[3] = {1.f, 0.f, 0.f};
+        ortho_axis[0] -= vec_a[0] * proj_scale;
+        ortho_axis[1] -= vec_a[1] * proj_scale;
+        ortho_axis[2] -= vec_a[2] * proj_scale;
+
+        float ortho_length = vec3_normalize(ortho_axis);
+        if (ortho_length < INDRA_F_APPROXIMATELY_ZERO)
+        {
+            // a is parallel to the x-axis, use the z-axis instead
+            ortho_axis[0] = 0.f;
+            ortho_axis[1] = 0.f;
+            ortho_axis[2] = 1.f;
+        }
+
+        out[0] = ortho_axis[0];
+        out[1] = ortho_axis[1];
+        out[2] = ortho_axis[2];
+        out[3] = 0.f;
+    }
+    else
+    {
+        float theta = (float)indra_acos(cos_theta);
+        angle_axis_to_quat(theta, axis, out);
+    }
+}
+
+static int ll_rot2euler(lua_State *L)
+{
+    float rot[4];
+    normalize_quaternion(luaSL_checkquaternion(L, 1), rot);
+
+    float mat[3][3];
+    quat_to_matrix3(rot, mat);
+    matrix3_orthogonalize(mat);
+
+    float euler[3];
+    matrix3_to_euler(mat, euler);
+    lua_pushvector(L, euler[0], euler[1], euler[2]);
+    return 1;
+}
+
+static int ll_euler2rot(lua_State *L)
+{
+    const float *euler = luaL_checkvector(L, 1);
+
+    float mat[3][3];
+    euler_to_matrix3(euler[0], euler[1], euler[2], mat);
+    matrix3_orthogonalize(mat);
+
+    float unnormalized[4];
+    matrix3_to_quat(mat, unnormalized);
+    float rot[4];
+    normalize_quaternion(unnormalized, rot);
+    luaSL_pushquaternion(L, rot[0], rot[1], rot[2], rot[3]);
+    return 1;
+}
+
+static int ll_axes2rot(lua_State *L)
+{
+    const float *fwd = luaL_checkvector(L, 1);
+    const float *left = luaL_checkvector(L, 2);
+    const float *up = luaL_checkvector(L, 3);
+
+    const float mat[3][3] = {
+        {fwd[0], fwd[1], fwd[2]},
+        {left[0], left[1], left[2]},
+        {up[0], up[1], up[2]},
+    };
+
+    float rot[4];
+    matrix3_to_quat(mat, rot);
+    luaSL_pushquaternion(L, rot[0], rot[1], rot[2], rot[3]);
+    return 1;
+}
+
+static int ll_axisangle2rot(lua_State *L)
+{
+    const float *axis = luaL_checkvector(L, 1);
+    float angle = (float)luaL_checknumber(L, 2);
+
+    float rot[4];
+    angle_axis_to_quat(angle, axis, rot);
+    luaSL_pushquaternion(L, rot[0], rot[1], rot[2], rot[3]);
+    return 1;
+}
+
+static int ll_rot2axis(lua_State *L)
+{
+    float rot[4];
+    normalize_quaternion(luaSL_checkquaternion(L, 1), rot);
+
+    float angle;
+    float axis[3];
+    quat_to_angle_axis(rot, &angle, axis);
+    lua_pushvector(L, axis[0], axis[1], axis[2]);
+    return 1;
+}
+
+static int ll_rot2angle(lua_State *L)
+{
+    float rot[4];
+    normalize_quaternion(luaSL_checkquaternion(L, 1), rot);
+
+    float angle;
+    float axis[3];
+    quat_to_angle_axis(rot, &angle, axis);
+    luaSL_pushfloat(L, angle);
+    return 1;
+}
+
+static int ll_anglebetween(lua_State *L)
+{
+    float b[4];
+    float a[4];
+    normalize_quaternion(luaSL_checkquaternion(L, 1), b);
+    normalize_quaternion(luaSL_checkquaternion(L, 2), a);
+    b[0] *= -1.f;
+    b[1] *= -1.f;
+    b[2] *= -1.f;
+
+    // rot_1 * conjugate(rot_0), LLQuaternion operator*(a, b)
+    const float rot[4] = {
+        b[3] * a[0] + b[0] * a[3] + b[1] * a[2] - b[2] * a[1],
+        b[3] * a[1] + b[1] * a[3] + b[2] * a[0] - b[0] * a[2],
+        b[3] * a[2] + b[2] * a[3] + b[0] * a[1] - b[1] * a[0],
+        b[3] * a[3] - b[0] * a[0] - b[1] * a[1] - b[2] * a[2],
+    };
+
+    float angle;
+    float axis[3];
+    quat_to_angle_axis(rot, &angle, axis);
+    luaSL_pushfloat(L, angle);
+    return 1;
+}
+
+static int ll_rotbetween(lua_State *L)
+{
+    const float *start_vec = luaL_checkvector(L, 1);
+    const float *end_vec = luaL_checkvector(L, 2);
+
+    float rot[4];
+    shortest_arc(start_vec, end_vec, rot);
+    luaSL_pushquaternion(L, rot[0], rot[1], rot[2], rot[3]);
+    return 1;
+}
+
 static const luaL_Reg lllib[] = {
     {"Fabs", ll_fabs},
     {"Sin", ll_sin},
@@ -1026,6 +1563,15 @@ static const luaL_Reg lltestlib[] = {
     {"DetectedTouchFace", ll_detectedtouchface},
     {"GenerateKey", ll_generatekey},
     {"Die", ll_die},
+    // The simulator keeps its own implementations of these
+    {"Rot2Euler", ll_rot2euler},
+    {"Euler2Rot", ll_euler2rot},
+    {"Axes2Rot", ll_axes2rot},
+    {"AxisAngle2Rot", ll_axisangle2rot},
+    {"Rot2Axis", ll_rot2axis},
+    {"Rot2Angle", ll_rot2angle},
+    {"AngleBetween", ll_anglebetween},
+    {"RotBetween", ll_rotbetween},
     {NULL, NULL},
 };
 

@@ -134,6 +134,7 @@ int lsl_list_to_string(lua_State *L, LuaTable *h, const char *sep, size_t sep_le
 void conj_quat(float *quat);
 void rot_vec(const float *vec, const float *rot, float *res);
 void copy_quat(float *dest, const float *src);
+void normalize_quaternion(const float* in, float* out);
 
 // Convert double to int32, returning INT32_MIN for NaN, Inf, or out-of-range values.
 // Matches Mono's unspecified overflow behavior.

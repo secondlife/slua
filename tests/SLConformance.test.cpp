@@ -696,6 +696,11 @@ TEST_CASE("SLFunctions")
     runConformance("slfunctions.lua");
 }
 
+TEST_CASE("LL Rotation Functions")
+{
+    runConformance("llrotation.lua");
+}
+
 TEST_CASE("Wrapped Breaks")
 {
     runConformance("wrapped_breaks.lua", nullptr, [](lua_State *L) {
