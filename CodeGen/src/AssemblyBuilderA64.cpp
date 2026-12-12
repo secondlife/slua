@@ -7,6 +7,8 @@
 #include <stdarg.h>
 #include <stdio.h>
 
+LUAU_FASTFLAGVARIABLE(LuauCodegenA64AlignTValue)
+
 namespace Luau
 {
 namespace CodeGen
@@ -705,7 +707,8 @@ void AssemblyBuilderA64::tbnz(RegisterA64 src, uint8_t bit, Label& label)
 
 void AssemblyBuilderA64::adr(RegisterA64 dst, const void* ptr, size_t size, size_t align)
 {
-    size_t pos = allocateData(size, align); // ServerLua
+    // ServerLua: always honor align
+    size_t pos = allocateData(size, align);
     uint32_t location = getCodeSize();
 
     memcpy(&data[pos], ptr, size);

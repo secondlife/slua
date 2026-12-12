@@ -23,10 +23,7 @@
 // ServerLua: used to detect __iter = pairs for native iteration fast-path
 LUAI_FUNC int luaB_pairs(lua_State* L);
 
-LUAU_FASTFLAGVARIABLE(LuauNativeCodeTargetCheck)
-LUAU_FASTFLAG(LuauPromoteProto)
 LUAU_FASTFLAG(LuauRuntimeFeedback)
-LUAU_FASTFLAG(LuauCodegenUserdataDirect)
 LUAU_FASTFLAG(DebugLuauUserDefinedClassesRuntime)
 
 // All external function calls that can cause stack realloc or Lua calls have to be wrapped in VM_PROTECT
@@ -597,7 +594,7 @@ const Instruction* executeGETTABLEKS(lua_State* L, const Instruction* pc, StkId 
     StkId rb = VM_REG(LUAU_INSN_B(insn));
     uint32_t aux = *pc++;
 
-    if (FFlag::LuauCodegenUserdataDirect && op == LOP_GETUDATAKS)
+    if (op == LOP_GETUDATAKS)
     {
         uint32_t kidx = LUAU_INSN_AUX_KV16(aux);
         TValue* kv = VM_KV(kidx);
@@ -666,7 +663,7 @@ const Instruction* executeGETTABLEKS(lua_State* L, const Instruction* pc, StkId 
         aux = kidx;
     }
 
-    TValue* kv = FFlag::LuauCodegenUserdataDirect ? VM_KV(aux) : VM_KV(op == LOP_GETUDATAKS ? LUAU_INSN_AUX_KV16(aux) : aux);
+    TValue* kv = VM_KV(aux);
     LUAU_ASSERT(ttisstring(kv));
 
     // fast-path: built-in table
@@ -817,7 +814,7 @@ const Instruction* executeSETTABLEKS(lua_State* L, const Instruction* pc, StkId 
     StkId rb = VM_REG(LUAU_INSN_B(insn));
     uint32_t aux = *pc++;
 
-    if (FFlag::LuauCodegenUserdataDirect && op == LOP_SETUDATAKS)
+    if (op == LOP_SETUDATAKS)
     {
         uint32_t kidx = LUAU_INSN_AUX_KV16(aux);
         TValue* kv = VM_KV(kidx);
@@ -878,7 +875,7 @@ const Instruction* executeSETTABLEKS(lua_State* L, const Instruction* pc, StkId 
         aux = kidx;
     }
 
-    TValue* kv = FFlag::LuauCodegenUserdataDirect ? VM_KV(aux) : VM_KV(op == LOP_SETUDATAKS ? LUAU_INSN_AUX_KV16(aux) : aux);
+    TValue* kv = VM_KV(aux);
     LUAU_ASSERT(ttisstring(kv));
 
     // fast-path: built-in table
@@ -1247,6 +1244,32 @@ const Instruction* executePREPVARARGS(lua_State* L, const Instruction* pc, StkId
     L->base = base;
     L->top = L->ci->top;
     return pc;
+}
+
+// In a Luau frame L->top == ci->top, leaving the callee no stack space.
+// ci->top is restored after the call, otherwise it would keep growing.
+static ptrdiff_t reserveAtomicGcStack(lua_State* L)
+{
+    LUAU_ASSERT(L->top == L->ci->top);
+    ptrdiff_t frameTop = savestack(L, L->ci->top);
+    luaD_checkstack(L, LUA_MINSTACK);
+    expandstacklimit(L, L->top + LUA_MINSTACK);
+    return frameTop;
+}
+
+void callAtomicGc(lua_State* L, void* callee, void* ctx, void* self, int resultReg)
+{
+    ptrdiff_t frameTop = reserveAtomicGcStack(L);
+    reinterpret_cast<void (*)(lua_State*, void*, void*, int)>(callee)(L, ctx, self, resultReg);
+    L->ci->top = restorestack(L, frameTop);
+}
+
+int callAtomicGcGated(lua_State* L, void* callee, void* ctx, void* self, int resultReg)
+{
+    ptrdiff_t frameTop = reserveAtomicGcStack(L);
+    int result = reinterpret_cast<int (*)(lua_State*, void*, void*, int)>(callee)(L, ctx, self, resultReg);
+    L->ci->top = restorestack(L, frameTop);
+    return result;
 }
 
 const Instruction* executeNEWCLASS(lua_State* L, const Instruction* pc, StkId base, TValue* k)

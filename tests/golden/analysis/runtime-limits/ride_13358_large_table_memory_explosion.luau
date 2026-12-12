@@ -1,4 +1,3 @@
---!golden fflags=LuauOneBitAssumedConstraintTracking,LuauNonreentrantLookupTableProp
 --!golden no-sanitize
 --!nonstrict
 local function fromRGB(a: number, b: number, c: number): number
