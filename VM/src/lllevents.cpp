@@ -1,6 +1,9 @@
 #define lllevents_c
 
+#include <algorithm>
 #include <cstring>
+#include <string>
+#include <vector>
 #include "lua.h"
 #include "lcommon.h"
 #include "lualib.h"
@@ -79,6 +82,12 @@ static int detected_event_call_ll_function(lua_State *L, const char *function_na
     return 1;
 }
 
+// Upvalue: the ll function to call, named without its `ll`
+static int detected_event_getter(lua_State *L)
+{
+    return detected_event_call_ll_function(L, lua_tostring(L, lua_upvalueindex(1)));
+}
+
 static int detected_event_adjust_damage(lua_State *L)
 {
     auto *detected_event = (const lua_DetectedEvent *)lua_touserdatatagged(L, 1, UTAG_DETECTED_EVENT);
@@ -130,36 +139,29 @@ void luaSL_setup_detectedevent_metatable(lua_State *L)
     lua_pushcfunction(L, detected_event_tostring, "__tostring");
     lua_setfield(L, -2, "__tostring");
 
-    // Helper macro for adding getter methods that call ll.Detected* functions
-#define ADD_DETECTED_GETTER(lua_name, ll_func_name) \
-    do { \
-        lua_pushcfunction(L, [](lua_State *L) -> int { \
-            return detected_event_call_ll_function(L, (ll_func_name)); \
-        }, lua_name); \
-        lua_setfield(L, -2, (lua_name)); \
-    } while(0)
+    // A `getX` method for every `llDetectedX( integer )` in builtins.txt,
+    // added in name order so it doesn't follow the registry's hashing
+    std::vector<const Luau::SLFunctionSignature*> getters;
+    for (const auto& [name, signature] : Luau::luauSL_functions())
+    {
+        if (Luau::luauSL_detected_field(signature) != nullptr)
+            getters.push_back(&signature);
+    }
+    std::sort(getters.begin(), getters.end(), [](const Luau::SLFunctionSignature* a, const Luau::SLFunctionSignature* b) {
+        return a->name < b->name;
+    });
 
-    // Add the methods to the metatable
-    ADD_DETECTED_GETTER("getOwner", "DetectedOwner");
-    ADD_DETECTED_GETTER("getName", "DetectedName");
-    ADD_DETECTED_GETTER("getKey", "DetectedKey");
-    ADD_DETECTED_GETTER("getTouchFace", "DetectedTouchFace");
-    ADD_DETECTED_GETTER("getLinkNumber", "DetectedLinkNumber");
-    ADD_DETECTED_GETTER("getGrab", "DetectedGrab");
-    ADD_DETECTED_GETTER("getGroup", "DetectedGroup");
-    ADD_DETECTED_GETTER("getPos", "DetectedPos");
-    ADD_DETECTED_GETTER("getRot", "DetectedRot");
-    ADD_DETECTED_GETTER("getTouchBinormal", "DetectedTouchBinormal");
-    ADD_DETECTED_GETTER("getTouchNormal", "DetectedTouchNormal");
-    ADD_DETECTED_GETTER("getTouchPos", "DetectedTouchPos");
-    ADD_DETECTED_GETTER("getTouchST", "DetectedTouchST");
-    ADD_DETECTED_GETTER("getTouchUV", "DetectedTouchUV");
-    ADD_DETECTED_GETTER("getType", "DetectedType");
-    ADD_DETECTED_GETTER("getVel", "DetectedVel");
-    ADD_DETECTED_GETTER("getRezzer", "DetectedRezzer");
-    ADD_DETECTED_GETTER("getDamage", "DetectedDamage");
-
-#undef ADD_DETECTED_GETTER
+    for (const Luau::SLFunctionSignature* getter : getters)
+    {
+        std::string method_name = std::string("get") + Luau::luauSL_detected_field(*getter);
+        // The key doubles as the closure's debug name, which is kept by
+        // pointer: the metatable holds the string for as long as the VM lives
+        lua_pushlstring(L, method_name.data(), method_name.size());
+        const char* debug_name = lua_tostring(L, -1);
+        lua_pushstring(L, getter->name.c_str() + 2);
+        lua_pushcclosure(L, detected_event_getter, debug_name, 1);
+        lua_rawset(L, -3);
+    }
 
     lua_pushcfunction(L, detected_event_adjust_damage, "adjustDamage");
     lua_setfield(L, -2, "adjustDamage");
@@ -521,19 +523,6 @@ static int llevents_eventnames(lua_State *L)
     return 1;
 }
 
-// Multi-event types that need DetectedEvent wrappers
-static const std::unordered_set<std::string> MULTI_EVENT_NAMES = {
-    "touch_start",
-    "touch_end",
-    "touch",
-    "collision_start",
-    "collision",
-    "collision_end",
-    "sensor",
-    "on_damage",
-    "final_damage"
-};
-
 // Stack indices for yield-safe event handler
 enum EventHandlerStack {
     HANDLERS_TABLE = 2,
@@ -541,9 +530,10 @@ enum EventHandlerStack {
     ARG_START = 4,
 };
 
+// Multi-event types that need DetectedEvent wrappers, as builtins.txt declares them
 static bool is_multi_event(const char* event_name)
 {
-    return MULTI_EVENT_NAMES.find(event_name) != MULTI_EVENT_NAMES.end();
+    return Luau::lslEventIsMulti(Luau::lslEventIndex(event_name));
 }
 
 DEFINE_YIELDABLE(llevents_handle_event, 0)

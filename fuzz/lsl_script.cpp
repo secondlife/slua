@@ -4,6 +4,7 @@
 #include "lualib.h"
 
 #include "Luau/BytecodeBuilder.h"
+#include "Luau/LSLBuiltins.h"
 #include "Luau/LSLCompiler.h"
 
 #include <string>
@@ -73,6 +74,8 @@ static void initLuaState()
 {
     if (GL)
         return;
+
+    luauSL_init_global_builtins(nullptr);
 
     GL = luaL_newstate();
     luaL_openlibs(GL);

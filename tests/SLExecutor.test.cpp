@@ -579,6 +579,80 @@ TEST_CASE("LSLEvents registry")
     CHECK(lslEventIndex("brand_new") == 0);
 }
 
+TEST_CASE("LSLBuiltins signatures")
+{
+    luauSL_init_global_builtins(nullptr);
+
+    const std::vector<Luau::SLParam>* timer = Luau::lslEventParams(LSLEvent::Timer);
+    REQUIRE(timer != nullptr);
+    CHECK(timer->empty());
+
+    const std::vector<Luau::SLParam>* touch_start = Luau::lslEventParams(LSLEvent::TouchStart);
+    REQUIRE(touch_start != nullptr);
+    REQUIRE(touch_start->size() == 1);
+    CHECK((*touch_start)[0].type == Luau::LST_INTEGER);
+    CHECK((*touch_start)[0].name == "num_detected");
+
+    const std::vector<Luau::SLParam>* link_message = Luau::lslEventParams(LSLEvent::LinkMessage);
+    REQUIRE(link_message != nullptr);
+    REQUIRE(link_message->size() == 4);
+    CHECK((*link_message)[0].type == Luau::LST_INTEGER);
+    CHECK((*link_message)[2].type == Luau::LST_STRING);
+    CHECK((*link_message)[3].type == Luau::LST_KEY);
+    CHECK((*link_message)[3].name == "id");
+
+    CHECK(Luau::lslEventParams(0) == nullptr);
+    CHECK(Luau::lslEventParams((int)getLSLEventNames().size() + 1) == nullptr);
+
+    // An event that didn't come from a builtins.txt has no parameters to give
+    std::vector<std::string> extended = getLSLEventNames();
+    extended.push_back("brand_new");
+    REQUIRE(setLSLEventNames(extended));
+    CHECK(Luau::lslEventParams((int)extended.size()) == nullptr);
+    CHECK(Luau::lslEventParams(LSLEvent::LinkMessage) != nullptr);
+    luauSL_init_global_builtins(nullptr);
+
+    const Luau::SLFunctionSignature* message_linked = Luau::luauSL_find_function("llMessageLinked");
+    REQUIRE(message_linked != nullptr);
+    CHECK(message_linked->name == "llMessageLinked");
+    CHECK(message_linked->returnType == Luau::LST_NULL);
+    REQUIRE(message_linked->params.size() == 4);
+    CHECK(message_linked->params[0].type == Luau::LST_INTEGER);
+    CHECK(message_linked->params[0].name == "link");
+    CHECK(message_linked->params[3].type == Luau::LST_KEY);
+
+    const Luau::SLFunctionSignature* get_owner = Luau::luauSL_find_function("llGetOwner");
+    REQUIRE(get_owner != nullptr);
+    CHECK(get_owner->returnType == Luau::LST_KEY);
+    CHECK(get_owner->params.empty());
+
+    CHECK(Luau::luauSL_find_function("llNotAFunction") == nullptr);
+    CHECK(Luau::luauSL_find_function(nullptr) == nullptr);
+    // Constants and events are not functions
+    CHECK(Luau::luauSL_find_function("ZERO_VECTOR") == nullptr);
+    CHECK(Luau::luauSL_find_function("timer") == nullptr);
+
+    CHECK(Luau::lslEventIsMulti(LSLEvent::TouchStart));
+    CHECK(Luau::lslEventIsMulti(LSLEvent::OnDamage));
+    CHECK(!Luau::lslEventIsMulti(LSLEvent::Timer));
+    CHECK(!Luau::lslEventIsMulti(LSLEvent::LinkMessage));
+    CHECK(!Luau::lslEventIsMulti(0));
+
+    const Luau::SLFunctionSignature* detected_st = Luau::luauSL_find_function("llDetectedTouchST");
+    REQUIRE(detected_st != nullptr);
+    CHECK(std::string(Luau::luauSL_detected_field(*detected_st)) == "TouchST");
+    CHECK(Luau::luauSL_detected_field(*get_owner) == nullptr);
+    CHECK(Luau::luauSL_detected_field(*message_linked) == nullptr);
+
+    CHECK(std::string(Luau::lslTypeName(Luau::LST_NULL)) == "void");
+    CHECK(std::string(Luau::lslTypeName(Luau::LST_QUATERNION)) == "rotation");
+    CHECK(Luau::lslTypeName(Luau::LST_ERROR) == nullptr);
+    CHECK(Luau::lslTypeFromName("rotation") == Luau::LST_QUATERNION);
+    CHECK(Luau::lslTypeFromName("void") == Luau::LST_NULL);
+    CHECK(Luau::lslTypeFromName("quaternion") == Luau::LST_ERROR);
+    CHECK(Luau::lslTypeFromName(nullptr) == Luau::LST_ERROR);
+}
+
 TEST_CASE_FIXTURE(SLuaFixture, "SLExecutor handler registers")
 {
     TestScript ts(R"(

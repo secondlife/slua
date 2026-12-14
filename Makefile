@@ -106,7 +106,7 @@ BYTECODE_CLI_SOURCES=CLI/src/FileUtils.cpp CLI/src/Flags.cpp CLI/src/Bytecode.cp
 BYTECODE_CLI_OBJECTS=$(BYTECODE_CLI_SOURCES:%=$(BUILD)/%.o)
 BYTECODE_CLI_TARGET=$(BUILD)/slua-bytecode
 
-HARNESS_CLI_SOURCES=CLI/src/FileUtils.cpp CLI/src/Flags.cpp CLI/src/Harness.cpp
+HARNESS_CLI_SOURCES=CLI/src/FileUtils.cpp CLI/src/Flags.cpp CLI/src/Harness.cpp CLI/src/HarnessSim.cpp CLI/src/ReplRequirer.cpp CLI/src/VfsNavigator.cpp
 HARNESS_CLI_OBJECTS=$(HARNESS_CLI_SOURCES:%=$(BUILD)/%.o)
 HARNESS_CLI_TARGET=$(BUILD)/slua-harness
 
@@ -220,7 +220,7 @@ $(BUILD)/Tailslide/tailslide/lslmini.tab.cc.o: CXXFLAGS+=-Wno-unused-but-set-var
 # -std=c++17 happens to imply it for GCC, -std=gnu++17 wouldn't, so don't rely on that.
 $(BUILD)/VM/src/lll.cpp.o $(BUILD)/VM/src/llsl.cpp.o $(BUILD)/Tailslide/tailslide/operations.cc.o: CXXFLAGS+=-ffp-contract=off
 $(APR_OBJECTS): CXXFLAGS+=-std=c++17 -Wno-unused-function -Wno-char-subscripts -IVM/include -ICommon/include
-$(CJSON_OBJECTS): CXXFLAGS+=-std=c++17 -Wno-unused-function -Wno-char-subscripts -IVM/include -ICommon/include -I VM/cjson
+$(CJSON_OBJECTS): CXXFLAGS+=-std=c++17 -Wno-unused-function -Wno-char-subscripts -IVM/include -ICommon/include -ILSLBuiltins/include -I VM/cjson
 $(REQUIRE_OBJECTS): CXXFLAGS+=-std=c++17 -ICommon/include -IVM/include -IAst/include -IConfig/include -IRequire/include
 $(ISOCLINE_OBJECTS): CXXFLAGS+=-Wno-unused-function -Iextern/isocline/include
 $(TESTS_OBJECTS): CXXFLAGS+=-std=c++17 -ICommon/include -IAst/include -IBytecode/include -IInliner/include -ICompiler/include -IConfig/include -IAnalysis/include -ICodeGen/include -IVM/include -IVM/src -IExecutor/include -IRequire/include -ICLI/include -Iextern -ILSLBuiltins/include -ITailslide -DDOCTEST_CONFIG_DOUBLE_STRINGIFY -DDOCTEST_CONFIG_USE_STD_HEADERS -DLUAU_CONFORMANCE_SOURCE_DIR=$(LUAU_CONFORMANCE_SOURCE_DIR)
@@ -229,7 +229,7 @@ $(REPL_CLI_OBJECTS): CXXFLAGS+=-std=c++17 -ICommon/include -IAst/include -IBytec
 $(ANALYZE_CLI_OBJECTS): CXXFLAGS+=-std=c++17 -ICommon/include -IAst/include -IAnalysis/include -IConfig/include -IRequire/include -IVM/include -Iextern -ICLI/include -ILSLBuiltins/include
 $(COMPILE_CLI_OBJECTS): CXXFLAGS+=-std=c++17 -ICommon/include -IAst/include -IBytecode/include -ICompiler/include -IVM/include -ICodeGen/include -ICLI/include -ILSLBuiltins/include -ITailslide -I$(BUILD)
 $(BYTECODE_CLI_OBJECTS): CXXFLAGS+=-std=c++17 -ICommon/include -IAst/include -IBytecode/include -ICompiler/include -IVM/include -ICodeGen/include -ICLI/include
-$(HARNESS_CLI_OBJECTS): CXXFLAGS+=-std=c++17 -ICommon/include -IAst/include -IBytecode/include -ICompiler/include -IVM/include -IExecutor/include -ICLI/include -ILSLBuiltins/include -ITailslide
+$(HARNESS_CLI_OBJECTS): CXXFLAGS+=-std=c++17 -ICommon/include -IAst/include -IBytecode/include -ICompiler/include -IVM/include -ICodeGen/include -IConfig/include -IRequire/include -IExecutor/include -ICLI/include -ILSLBuiltins/include -ITailslide
 $(TEST_LINK_VM_OBJECTS): CXXFLAGS+=-std=c++11 -ICommon/include -IVM/include
 $(TEST_LINK_CODEGEN_OBJECTS): CXXFLAGS+=-std=c++17 -ICommon/include -IVM/include -ICodeGen/include
 $(FUZZ_OBJECTS): CXXFLAGS+=-std=c++17 -ICommon/include -IAst/include -IBytecode/include -IInliner/include -ICompiler/include -IAnalysis/include -IVM/include -ICodeGen/include -IConfig/include -ILSLBuiltins/include -ITailslide
@@ -245,7 +245,7 @@ $(HARNESS_CLI_TARGET): LDFLAGS+=-lpthread $(LIBRT)
 fuzz-proto fuzz-prototest: LDFLAGS+=$(LPROTOBUF)
 
 # pseudo targets
-.PHONY: all test golden clean coverage format luau-size aliases build-mutator-libs
+.PHONY: all test golden harness-test clean coverage format luau-size aliases build-mutator-libs
 
 # Explicitly make 'all' the default goal ensuring that even if targets are added before 'all', they won't
 # implicitly become the default target built by make.
@@ -255,8 +255,14 @@ all: $(REPL_CLI_TARGET) $(ANALYZE_CLI_TARGET) $(TESTS_TARGET) aliases
 
 aliases: $(EXECUTABLE_ALIASES)
 
-test: $(TESTS_TARGET) $(TEST_LINK_VM_TARGET) $(TEST_LINK_CODEGEN_TARGET) golden
+test: $(TESTS_TARGET) $(TEST_LINK_VM_TARGET) $(TEST_LINK_CODEGEN_TARGET) golden harness-test
 	$(TESTS_TARGET) $(TESTS_ARGS)
+
+# ServerLua: the harness's manager mode and its single-script mode, each
+# run against its own smoke test
+harness-test: $(HARNESS_CLI_TARGET)
+	$(HARNESS_CLI_TARGET) --manager=tests/harness/basic.lua
+	$(HARNESS_CLI_TARGET) --manager=tests/harness/linkset.test.lua
 
 golden: slua slua-analyze
 	python3 -m tools.golden.selftest --luau $(abspath slua) --luau-analyze $(abspath slua-analyze)
@@ -330,7 +336,7 @@ $(REPL_CLI_TARGET): $(REPL_CLI_OBJECTS) $(COMPILER_TARGET) $(TAILSLIDE_TARGET) $
 $(ANALYZE_CLI_TARGET): $(ANALYZE_CLI_OBJECTS) $(ANALYSIS_TARGET) $(AST_TARGET) $(COMPILER_TARGET) $(TAILSLIDE_TARGET) $(BYTECODE_TARGET) $(VM_TARGET) $(REQUIRE_TARGET) $(CONFIG_TARGET) $(LSLBUILTINS_TARGET) $(COMMON_TARGET)
 $(COMPILE_CLI_TARGET): $(COMPILE_CLI_OBJECTS) $(COMPILER_TARGET) $(TAILSLIDE_TARGET) $(BYTECODE_TARGET) $(AST_TARGET) $(CODEGEN_TARGET) $(VM_TARGET) $(LSLBUILTINS_TARGET) $(COMMON_TARGET)
 $(BYTECODE_CLI_TARGET): $(BYTECODE_CLI_OBJECTS) $(COMPILER_TARGET) $(TAILSLIDE_TARGET) $(BYTECODE_TARGET) $(AST_TARGET) $(CODEGEN_TARGET) $(VM_TARGET) $(LSLBUILTINS_TARGET) $(COMMON_TARGET)
-$(HARNESS_CLI_TARGET): $(HARNESS_CLI_OBJECTS) $(COMPILER_TARGET) $(TAILSLIDE_TARGET) $(AST_TARGET) $(EXECUTOR_TARGET) $(BYTECODE_TARGET) $(VM_TARGET) $(LSLBUILTINS_TARGET) $(COMMON_TARGET)
+$(HARNESS_CLI_TARGET): $(HARNESS_CLI_OBJECTS) $(COMPILER_TARGET) $(TAILSLIDE_TARGET) $(AST_TARGET) $(CODEGEN_TARGET) $(EXECUTOR_TARGET) $(BYTECODE_TARGET) $(REQUIRE_TARGET) $(CONFIG_TARGET) $(VM_TARGET) $(LSLBUILTINS_TARGET) $(COMMON_TARGET)
 
 $(TESTS_TARGET) $(REPL_CLI_TARGET) $(ANALYZE_CLI_TARGET) $(COMPILE_CLI_TARGET) $(BYTECODE_CLI_TARGET) $(HARNESS_CLI_TARGET):
 	$(CXX) $^ $(LDFLAGS) -o $@

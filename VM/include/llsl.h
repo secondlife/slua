@@ -2,19 +2,10 @@
 
 #include <cstdint>
 
-// Must match lscript's definition!
-enum class LSLIType : uint8_t {
-    LST_NULL          = 0,
-    LST_INTEGER       = 1,
-    LST_FLOATINGPOINT = 2,
-    LST_STRING        = 3,
-    LST_KEY           = 4,
-    LST_VECTOR        = 5,
-    LST_QUATERNION    = 6,
-    LST_LIST          = 7,
-    LST_ERROR         = 8,   // special value so processing can continue without throwing bogus errors
-    LST_MAX           = 9,
-};
+#include "Luau/LSLBuiltins.h"
+
+// Defined once, in LSLBuiltins.h
+using Luau::LSLIType;
 
 enum class YieldableStatus : uint8_t {
     OK = 0,
@@ -104,6 +95,8 @@ LUA_API int luaSL_pushquaternion(lua_State *L, double x, double y, double z, dou
 LUA_API int luaSL_pushdetectedevent(lua_State *L, int index, bool valid, bool can_change_damage);
 // Pushes every constant from the loaded builtins.txt onto _G
 LUA_API void luaSL_set_constant_globals(lua_State *L);
+/// A `userthread` callback that hands the parent's thread data to a new thread
+LUA_API void luaSL_propagatethreaddata(lua_State *LP, lua_State *L);
 LUA_API int luaSL_createeventmanager(lua_State *L);
 LUA_API int luaSL_createtimermanager(lua_State *L);
 LUA_API const char *luaSL_checkuuid(lua_State *L, int num_arg, bool * compressed);

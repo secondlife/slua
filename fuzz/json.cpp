@@ -3,6 +3,7 @@
 #include "lua.h"
 #include "lualib.h"
 #include "Luau/Common.h"
+#include "Luau/LSLBuiltins.h"
 
 static lua_State* L = nullptr;
 static lua_SLRuntimeState lsl_state;
@@ -11,6 +12,8 @@ static void initLuaState()
 {
     if (L)
         return;
+
+    luauSL_init_global_builtins(nullptr);
 
     L = luaL_newstate();
     luaL_openlibs(L);

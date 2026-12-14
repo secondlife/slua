@@ -112,16 +112,16 @@ void luauSL_lookup_constant_cb(const char* library, const char* member, lua_Comp
 
     switch (sl_constant->type)
     {
-    case Luau::SLConstantType::String:
+    case Luau::LST_STRING:
         luau_set_compile_constant_string(constant, sl_constant->valueString, sl_constant->stringLength);
         break;
-    case Luau::SLConstantType::Integer:
+    case Luau::LST_INTEGER:
         luau_set_compile_constant_number(constant, (double)sl_constant->valueInteger);
         break;
-    case Luau::SLConstantType::Float:
+    case Luau::LST_FLOATINGPOINT:
         luau_set_compile_constant_number(constant, sl_constant->valueNumber);
         break;
-    case Luau::SLConstantType::Vector:
+    case Luau::LST_VECTOR:
     {
         const auto& vec = sl_constant->valueVector;
         luau_set_compile_constant_vector(constant, vec[0], vec[1], vec[2], 0.0f);

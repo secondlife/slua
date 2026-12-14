@@ -18,22 +18,11 @@ static ScriptAllocator gStaticAllocator {};
 // holds the symbols for the default builtins
 LSLSymbolTable gBuiltinsSymbolTable{nullptr, SYMTAB_BUILTINS}; // NOLINT(cert-err58-cpp)
 
-static const std::unordered_map<std::string, LSLIType> sTypeNameToType = {
-    {"void", LST_NULL},
-    {"integer", LST_INTEGER},
-    {"float", LST_FLOATINGPOINT},
-    {"string", LST_STRING},
-    {"key", LST_KEY},
-    {"vector", LST_VECTOR},
-    {"rotation", LST_QUATERNION},
-    {"list", LST_LIST},
-};
-
 static LSLType* str_to_type(const std::string& str)
 {
-    auto type_iter = sTypeNameToType.find(str);
-    if (type_iter != sTypeNameToType.end())
-        return LSLType::get(type_iter->second);
+    LSLIType type = Luau::lslTypeFromName(str.c_str());
+    if (type != LST_ERROR)
+        return LSLType::get(type);
     // might be a type from a newer builtins file than we know about, skip the line.
     fprintf(stderr, "invalid type in builtins: %s\n", str.c_str());
     return nullptr;

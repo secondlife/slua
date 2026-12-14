@@ -14,23 +14,32 @@
 namespace Luau
 {
 
-// Same numbering as LSLIType in the VM and lscript
-enum class SLConstantType : uint8_t
+// The one definition of LSL's types, shared by Tailslide, the VM and the
+// builtins.txt data here. Must match lscript's numbering!
+enum LSLIType : uint8_t
 {
-    Void = 0,
-    Integer = 1,
-    Float = 2,
-    String = 3,
-    Key = 4,
-    Vector = 5,
-    Quaternion = 6,
-    List = 7,
-    Error = 255,
+    LST_NULL = 0,
+    LST_INTEGER = 1,
+    LST_FLOATINGPOINT = 2,
+    LST_STRING = 3,
+    LST_KEY = 4,
+    LST_VECTOR = 5,
+    LST_QUATERNION = 6,
+    LST_LIST = 7,
+    // special value so processing can continue without throwing bogus errors
+    LST_ERROR = 8,
+    LST_MAX = 9,
 };
+
+// The type's name as builtins.txt spells it ("void", "rotation"). Null for
+// LST_ERROR and anything else the file has no word for.
+const char* lslTypeName(LSLIType type);
+// LST_ERROR for a name builtins.txt doesn't use
+LSLIType lslTypeFromName(const char* name);
 
 struct SLConstant
 {
-    SLConstantType type = SLConstantType::Error;
+    LSLIType type = LST_ERROR;
     size_t stringLength = 0;
 
     union
@@ -48,6 +57,31 @@ struct SLConstant
 const std::unordered_map<std::string, SLConstant>& luauSL_constants();
 // Null for a name the file doesn't define
 const SLConstant* luauSL_find_constant(const char* name);
+
+// One declared parameter of an event or function in builtins.txt
+struct SLParam
+{
+    LSLIType type = LST_ERROR;
+    std::string name;
+};
+
+// A `type llName( type arg, ... )` line of builtins.txt
+struct SLFunctionSignature
+{
+    // As the file spells it, `ll` prefix included
+    std::string name;
+    LSLIType returnType = LST_NULL;
+    std::vector<SLParam> params;
+};
+
+// Every function in the loaded builtins.txt, by name. Pointers into it stay
+// valid until the next luauSL_init_global_builtins().
+const std::unordered_map<std::string, SLFunctionSignature>& luauSL_functions();
+// Null for a name the file doesn't define
+const SLFunctionSignature* luauSL_find_function(const char* name);
+// The `X` of a `type llDetectedX( integer index )`, the functions that read
+// one field of a detected entry. Null for any other function.
+const char* luauSL_detected_field(const SLFunctionSignature& signature);
 
 // Events are numbered by their position in builtins.txt, which is also the
 // server's enum order and the bit order of the asset header's handler masks.
@@ -139,12 +173,21 @@ const std::vector<std::string>& getLSLEventNames();
 int lslEventIndex(const char* name);
 // Null for an index the registry doesn't know
 const char* lslEventName(int index);
+// The event's declared parameters. Null for an index the registry doesn't
+// know, or one whose name didn't come from a builtins.txt.
+const std::vector<SLParam>* lslEventParams(int index);
+// Whether the event reports a batch of detected entries, which is to say it
+// is declared `event name( integer num_detected )`. False for an index
+// lslEventParams() has nothing for.
+bool lslEventIsMulti(int index);
 
 } // namespace Luau
 
 // Called once at startup, not thread-safe. Loads the constants and the event
 // registry, from the embedded builtins.txt when `builtins_file` is null.
 void luauSL_init_global_builtins(const char* builtins_file);
+// False until the above has run. An SL VM can't be set up before then.
+bool luauSL_builtins_loaded();
 
 // The embedded builtins.txt, NUL-terminated. What a null `builtins_file` loads.
 const char* luauSL_default_builtins_text();

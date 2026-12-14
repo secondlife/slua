@@ -1,0 +1,15 @@
+LLEvents:on("link_message", function(sender, num, str, id)
+    local owner = ll.GetOwner()
+    print(`owner:{typeof(owner)}:{owner}`)
+    print(`prims:{ll.GetNumberOfPrims()}`)
+    print(`link_name:{ll.GetLinkName(num)}`)
+
+    local undefined_ok = pcall(ll.GetObjectDesc)
+    print(`undefined:{undefined_ok}`)
+    local error_ok, message = pcall(ll.GetObjectName)
+    print(`manager_error:{error_ok}:{string.find(message, "no name here", 1, true) ~= nil}`)
+    local arg_ok = pcall(ll.GetLinkName, "not a number")
+    print(`bad_arg:{arg_ok}`)
+
+    ll.SetText("hi", vector.create(1, 0, 0), 1.0)
+end)

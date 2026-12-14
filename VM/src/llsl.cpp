@@ -1453,6 +1453,13 @@ int luaSL_checkindexlike(lua_State *L, int index)
     return val;
 }
 
+void luaSL_propagatethreaddata(lua_State *LP, lua_State *L)
+{
+    // No parent when a thread is being destroyed
+    if (LP != nullptr)
+        lua_setthreaddata(L, lua_getthreaddata(LP));
+}
+
 void luaSL_pushboollike(lua_State *L, int val)
 {
     bool compat_mode = lua_toboolean(L, lua_upvalueindex(1));
@@ -1736,6 +1743,11 @@ int luaopen_sl(lua_State* L, int expose_internal_funcs)
     {
         luaL_errorL(L, "Tried to open sl module in non-SL VM");
     }
+    // DetectedEvent's methods and the events that carry one come from builtins.txt
+    if (!luauSL_builtins_loaded())
+    {
+        luaL_errorL(L, "Tried to open sl module before luauSL_init_global_builtins()");
+    }
 
     int top = lua_gettop(L);
 
@@ -1907,26 +1919,26 @@ void luaSL_set_constant_globals(lua_State* L)
     {
         switch (item.second.type)
         {
-        case Luau::SLConstantType::Quaternion:
+        case Luau::LST_QUATERNION:
         {
             const auto& quat = item.second.valueQuat;
             luaSL_pushquaternion(L, quat[0], quat[1], quat[2], quat[3]);
             break;
         }
-        case Luau::SLConstantType::Key:
+        case Luau::LST_KEY:
             luaSL_pushuuidlstring(L, item.second.valueString, item.second.stringLength);
             break;
-        case Luau::SLConstantType::String:
+        case Luau::LST_STRING:
             lua_pushlstring(L, item.second.valueString, item.second.stringLength);
             break;
-        case Luau::SLConstantType::Integer:
+        case Luau::LST_INTEGER:
             lua_pushnumber(L, (double)item.second.valueInteger);
             break;
-        case Luau::SLConstantType::Float:
+        case Luau::LST_FLOATINGPOINT:
             // We specifically truncate to 32-bit precision
             lua_pushnumber(L, (float)item.second.valueNumber);
             break;
-        case Luau::SLConstantType::Vector:
+        case Luau::LST_VECTOR:
         {
             const auto& vec = item.second.valueVector;
             lua_pushvector(L, vec[0], vec[1], vec[2]);

@@ -381,7 +381,7 @@ if(LUAU_BUILD_CLI)
 
     target_link_libraries(Luau.Bytecode.CLI PRIVATE Luau.Compiler Luau.VM Luau.CodeGen Luau.CLI.lib)
 
-    target_link_libraries(Luau.Harness.CLI PRIVATE Luau.Compiler Luau.VM Luau.Executor Luau.LSLBuiltins Luau.CLI.lib)
+    target_link_libraries(Luau.Harness.CLI PRIVATE Luau.Compiler Luau.Config Luau.CodeGen Luau.VM Luau.Require Luau.Executor Luau.LSLBuiltins Luau.CLI.lib)
 endif()
 
 if(LUAU_BUILD_TESTS)

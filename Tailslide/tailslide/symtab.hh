@@ -10,20 +10,22 @@
 #include "allocator.hh"
 #include "unordered_cstr_map.hh"
 
+#include "Luau/LSLBuiltins.h"
+
 namespace Tailslide {
 
-enum LSLIType : uint8_t {
-  LST_NULL          = 0,
-  LST_INTEGER       = 1,
-  LST_FLOATINGPOINT = 2,
-  LST_STRING        = 3,
-  LST_KEY           = 4,
-  LST_VECTOR        = 5,
-  LST_QUATERNION    = 6,
-  LST_LIST          = 7,
-  LST_ERROR         = 8,   // special value so processing can continue without throwing bogus errors
-  LST_MAX           = 9,
-};
+// Defined once, in LSLBuiltins.h
+using Luau::LSLIType;
+using Luau::LST_NULL;
+using Luau::LST_INTEGER;
+using Luau::LST_FLOATINGPOINT;
+using Luau::LST_STRING;
+using Luau::LST_KEY;
+using Luau::LST_VECTOR;
+using Luau::LST_QUATERNION;
+using Luau::LST_LIST;
+using Luau::LST_ERROR;
+using Luau::LST_MAX;
 
 enum LSLSymbolType       { SYM_ANY = -1, SYM_VARIABLE, SYM_FUNCTION, SYM_STATE, SYM_LABEL, SYM_EVENT };
 enum LSLSymbolTableType  { SYMTAB_GLOBAL, SYMTAB_STATE, SYMTAB_FUNCTION, SYMTAB_LEXICAL, SYMTAB_BUILTINS };

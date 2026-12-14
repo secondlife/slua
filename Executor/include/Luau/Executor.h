@@ -73,6 +73,15 @@ inline LogCallback& logCallback()
     return callback;
 }
 
+// Whatever the installed LogCallback wants to find its way back to. The
+// engine never reads it, and it is the installer's to keep valid across
+// threads for as long as its callback is installed.
+inline void*& logCallbackContext()
+{
+    static void* context = nullptr;
+    return context;
+}
+
 // Format a message and hand it to the installed LogCallback. `source`
 // identifies the origin for attribution and throttling.
 void logDebug(const char* source, const char* fmt, ...) LUA_PRINTF_ATTR(2, 3);

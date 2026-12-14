@@ -781,5 +781,10 @@ endif()
 if(TARGET Luau.Harness.CLI)
     # ServerLua: Luau.Harness.CLI Sources
     target_sources(Luau.Harness.CLI PRIVATE
-        CLI/src/Harness.cpp)
+        CLI/include/Luau/ReplRequirer.h
+
+        CLI/src/Harness.cpp
+        CLI/src/HarnessSim.h
+        CLI/src/HarnessSim.cpp
+        CLI/src/ReplRequirer.cpp)
 endif()

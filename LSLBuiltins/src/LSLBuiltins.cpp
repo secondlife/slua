@@ -14,18 +14,30 @@
 #include "builtins_embedded.h"
 
 using Luau::SLConstant;
-using Luau::SLConstantType;
+using Luau::LSLIType;
+using Luau::SLFunctionSignature;
+using Luau::SLParam;
 
-static const std::unordered_map<std::string, SLConstantType> sTypeNameToType = {
-    {"void", SLConstantType::Void},
-    {"integer", SLConstantType::Integer},
-    {"float", SLConstantType::Float},
-    {"string", SLConstantType::String},
-    {"key", SLConstantType::Key},
-    {"vector", SLConstantType::Vector},
-    {"rotation", SLConstantType::Quaternion},
-    {"list", SLConstantType::List},
-};
+// Indexed by LSLIType, spelled the way builtins.txt does
+static const char* const kTypeNames[] = {"void", "integer", "float", "string", "key", "vector", "rotation", "list"};
+static_assert(std::size(kTypeNames) == Luau::LST_LIST + 1);
+
+const char* Luau::lslTypeName(LSLIType type)
+{
+    return (size_t)type < std::size(kTypeNames) ? kTypeNames[type] : nullptr;
+}
+
+LSLIType Luau::lslTypeFromName(const char* name)
+{
+    if (name == nullptr)
+        return LST_ERROR;
+    for (size_t i = 0; i < std::size(kTypeNames); ++i)
+    {
+        if (strcmp(kTypeNames[i], name) == 0)
+            return (LSLIType)i;
+    }
+    return LST_ERROR;
+}
 
 static std::unordered_map<std::string, SLConstant> sSLConstants = {};
 
@@ -50,6 +62,11 @@ static std::unordered_map<std::string, int> index_event_names(const std::vector<
 // Normally I don't sanction use of statics like this, but I don't give a flexi about plumbing
 // this through correctly everywhere.
 static std::unordered_map<std::string, int> sLSLEventIndices = index_event_names(sLSLEventNames);
+// Parallel to sLSLEventNames, but only as long as the leading run of names
+// that came with parameters
+static std::vector<std::vector<SLParam>> sLSLEventParams = {};
+static std::unordered_map<std::string, SLFunctionSignature> sSLFunctions = {};
+static bool sBuiltinsLoaded = false;
 // This holds the allocations for the strings in the SLConstant instances
 // We use a list because we don't want the values moving around in memory like a vector would do.
 static std::list<std::string> sSLConstantStrings = {};
@@ -57,20 +74,52 @@ static std::list<std::string> sSLConstantStrings = {};
 static const std::regex UUID_REGEX = std::regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", std::regex::icase);
 
 
-static SLConstantType str_to_type(const std::string& str)
+static LSLIType str_to_type(const std::string& str)
 {
-    auto type_iter = sTypeNameToType.find(str);
-    if (type_iter != sTypeNameToType.end())
-        return type_iter->second;
+    LSLIType type = Luau::lslTypeFromName(str.c_str());
+    if (type != Luau::LST_ERROR)
+        return type;
     fprintf(stderr, "invalid type in builtins: %s\n", str.c_str());
     exit(EXIT_FAILURE);
     LUAU_UNREACHABLE();
+}
+
+// `name( type arg, type arg )`, as it follows an event or function line's
+// leading word. False for a line that isn't shaped like that.
+static bool parse_signature(const std::string& rest, std::string& name, std::vector<SLParam>& params)
+{
+    size_t name_start = rest.find_first_not_of(" \t");
+    size_t name_end = rest.find_first_of(" \t(", name_start);
+    size_t params_start = rest.find('(');
+    size_t params_end = rest.rfind(')');
+    if (name_start == std::string::npos || name_end == std::string::npos || params_start == std::string::npos || params_end == std::string::npos ||
+        params_end < params_start)
+        return false;
+    name = rest.substr(name_start, name_end - name_start);
+
+    std::istringstream params_stream(rest.substr(params_start + 1, params_end - params_start - 1));
+    std::string param_text;
+    while (std::getline(params_stream, param_text, ','))
+    {
+        std::istringstream param_stream(param_text);
+        std::string type_name;
+        SLParam param;
+        if (!(param_stream >> type_name))
+            continue;
+        param_stream >> param.name;
+        param.type = Luau::lslTypeFromName(type_name.c_str());
+        if (param.type == Luau::LST_ERROR)
+            return false;
+        params.push_back(std::move(param));
+    }
+    return true;
 }
 
 // Helper to parse builtins from any input stream
 static void parse_builtins(std::istream& stream, const char* source_name)
 {
     std::vector<std::string> events;
+    std::vector<std::vector<SLParam>> event_params;
     std::string line;
     while (std::getline(stream, line))
     {
@@ -85,15 +134,26 @@ static void parse_builtins(std::istream& stream, const char* source_name)
         if (line_type == "event")
         {
             // `event name( args )`, and the file's order is the event's number
-            std::string rest = line.substr(iss.tellg());
-            size_t name_start = rest.find_first_not_of(" \t");
-            size_t name_end = rest.find_first_of(" \t(", name_start);
-            if (name_start == std::string::npos || name_end == std::string::npos)
+            std::string name;
+            std::vector<SLParam> params;
+            if (!parse_signature(line.substr(iss.tellg()), name, params))
             {
                 fprintf(stderr, "error parsing %s: %s\n", source_name, line.c_str());
                 exit(EXIT_FAILURE);
             }
-            events.push_back(rest.substr(name_start, name_end - name_start));
+            events.push_back(std::move(name));
+            event_params.push_back(std::move(params));
+            continue;
+        }
+
+        if (Luau::lslTypeFromName(line_type.c_str()) != Luau::LST_ERROR)
+        {
+            // `type llName( args )`. These lines used to be skipped unread,
+            // so one that doesn't parse still is.
+            SLFunctionSignature function;
+            function.returnType = str_to_type(line_type);
+            if (parse_signature(line.substr(iss.tellg()), function.name, function.params))
+                sSLFunctions[function.name] = std::move(function);
             continue;
         }
 
@@ -118,7 +178,7 @@ static void parse_builtins(std::istream& stream, const char* source_name)
         value = value.erase(value.find_last_not_of(" \n\r\t") + 1);
         value = value.erase(0, value.find_first_not_of(" \n\r\t"));
 
-        SLConstantType const_type = str_to_type(ret_type);
+        LSLIType const_type = str_to_type(ret_type);
         SLConstant const_item;
         const_item.type = const_type;
 
@@ -131,7 +191,7 @@ CONST_PARSE_FAIL(); \
 
         switch (const_type)
         {
-        case SLConstantType::Integer:
+        case Luau::LST_INTEGER:
         {
             int32_t const_val;
             CONST_SSCANF(1, "%d", &const_val);
@@ -143,14 +203,14 @@ CONST_PARSE_FAIL(); \
             const_item.valueInteger = (double)const_val;
             break;
         }
-        case SLConstantType::Float:
+        case Luau::LST_FLOATINGPOINT:
         {
             float const_val;
             CONST_SSCANF(1, "%f", &const_val);
             const_item.valueNumber = const_val;
             break;
         }
-        case SLConstantType::Vector:
+        case Luau::LST_VECTOR:
         {
             float x, y, z;
             CONST_SSCANF(3, "<%f, %f, %f>", &x, &y, &z);
@@ -159,7 +219,7 @@ CONST_PARSE_FAIL(); \
             const_item.valueVector[2] = z;
             break;
         }
-        case SLConstantType::Quaternion:
+        case Luau::LST_QUATERNION:
         {
             float x, y, z, w;
             CONST_SSCANF(4, "<%f, %f, %f, %f>", &x, &y, &z, &w);
@@ -169,8 +229,8 @@ CONST_PARSE_FAIL(); \
             const_item.valueQuat[3] = w;
             break;
         }
-        case SLConstantType::String:
-        case SLConstantType::Key:
+        case Luau::LST_STRING:
+        case Luau::LST_KEY:
         {
             if (value[0] != '"' || value[value.length() - 1] != '"')
             {
@@ -197,7 +257,7 @@ CONST_PARSE_FAIL(); \
             if (std::regex_match(const_val, UUID_REGEX))
             {
                 // This is something the sim would treat as a UUID constant even though it's a string in LSL.
-                const_item.type = SLConstantType::Key;
+                const_item.type = Luau::LST_KEY;
             }
             const auto &stored_str = sSLConstantStrings.emplace_back(const_val);
             const_item.stringLength = stored_str.length();
@@ -219,6 +279,8 @@ CONST_PARSE_FAIL(); \
         fprintf(stderr, "%s: events are not in the order LSLBuiltins.h expects\n", source_name);
         exit(EXIT_FAILURE);
     }
+    if (!events.empty())
+        sLSLEventParams = std::move(event_params);
 }
 
 // Called once at startup, not thread-safe.
@@ -228,6 +290,7 @@ void luauSL_init_global_builtins(const char* builtins_file)
 {
     sSLConstants.clear();
     sSLConstantStrings.clear();
+    sSLFunctions.clear();
 
     if (builtins_file == nullptr)
     {
@@ -246,6 +309,12 @@ void luauSL_init_global_builtins(const char* builtins_file)
         }
         parse_builtins(file_stream, builtins_file);
     }
+    sBuiltinsLoaded = true;
+}
+
+bool luauSL_builtins_loaded()
+{
+    return sBuiltinsLoaded;
 }
 
 const char* luauSL_default_builtins_text()
@@ -262,6 +331,12 @@ bool Luau::setLSLEventNames(const std::vector<std::string>& names)
         if (names[i] != kKnownEventNames[i])
             return false;
     }
+    // Parameters only describe the names they were parsed with
+    size_t kept = 0;
+    while (kept < sLSLEventParams.size() && kept < names.size() && names[kept] == sLSLEventNames[kept])
+        ++kept;
+    sLSLEventParams.resize(kept);
+
     sLSLEventNames = names;
     sLSLEventIndices = index_event_names(names);
     return true;
@@ -285,6 +360,43 @@ const char* Luau::lslEventName(int index)
     if (index < 1 || (size_t)index > sLSLEventNames.size())
         return nullptr;
     return sLSLEventNames[index - 1].c_str();
+}
+
+const std::vector<SLParam>* Luau::lslEventParams(int index)
+{
+    if (index < 1 || (size_t)index > sLSLEventParams.size())
+        return nullptr;
+    return &sLSLEventParams[index - 1];
+}
+
+bool Luau::lslEventIsMulti(int index)
+{
+    const std::vector<SLParam>* params = lslEventParams(index);
+    return params != nullptr && params->size() == 1 && (*params)[0].type == LST_INTEGER && (*params)[0].name == "num_detected";
+}
+
+const char* Luau::luauSL_detected_field(const SLFunctionSignature& signature)
+{
+    static const char prefix[] = "llDetected";
+    const size_t prefix_len = sizeof(prefix) - 1;
+    if (signature.name.size() <= prefix_len || signature.name.compare(0, prefix_len, prefix) != 0)
+        return nullptr;
+    if (signature.params.size() != 1 || signature.params[0].type != LST_INTEGER)
+        return nullptr;
+    return signature.name.c_str() + prefix_len;
+}
+
+const std::unordered_map<std::string, SLFunctionSignature>& Luau::luauSL_functions()
+{
+    return sSLFunctions;
+}
+
+const SLFunctionSignature* Luau::luauSL_find_function(const char* name)
+{
+    if (name == nullptr)
+        return nullptr;
+    const auto& found = sSLFunctions.find(name);
+    return found != sSLFunctions.end() ? &found->second : nullptr;
 }
 
 const std::unordered_map<std::string, SLConstant>& Luau::luauSL_constants()

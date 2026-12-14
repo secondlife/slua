@@ -15,6 +15,7 @@
 #include "RegisterCallbacks.h"
 
 #include <tailslide/lslmini.hh>
+#include "Luau/LSLBuiltins.h" // ServerLua
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -667,6 +668,7 @@ int main(int argc, char** argv)
 
     // ServerLua: tailslide's tests parse without going through the LSL compiler's lazy init
     Tailslide::tailslide_init_builtins(nullptr);
+    luauSL_init_global_builtins(nullptr); // ServerLua
 
     int result = context.run();
     if (doctest::parseFlag(argc, argv, "--help") || doctest::parseFlag(argc, argv, "-h"))

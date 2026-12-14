@@ -5,6 +5,7 @@
 #include "luacodegen.h"
 
 #include "Luau/DenseHash.h"
+#include "Luau/LSLBuiltins.h"
 #include "Luau/ModuleResolver.h"
 #include <string>
 #include <sstream>
@@ -32,6 +33,8 @@ static void initLuaState()
 {
     if (GL)
         return;
+
+    luauSL_init_global_builtins(nullptr);
 
     GL = luaL_newstate();
     luaL_openlibs(GL);
