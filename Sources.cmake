@@ -493,9 +493,11 @@ target_sources(Luau.VM PRIVATE
 # ServerLua: Luau.Executor Sources
 target_sources(Luau.Executor PRIVATE
     Executor/include/Luau/Executor.h
+    Executor/include/Luau/Harness.h
     Executor/include/Luau/Script.h
 
     Executor/src/Executor.cpp
+    Executor/src/Harness.cpp
     Executor/src/Logging.cpp
     Executor/src/Scheduler.cpp
     Executor/src/Script.cpp
@@ -784,7 +786,5 @@ if(TARGET Luau.Harness.CLI)
         CLI/include/Luau/ReplRequirer.h
 
         CLI/src/Harness.cpp
-        CLI/src/HarnessSim.h
-        CLI/src/HarnessSim.cpp
         CLI/src/ReplRequirer.cpp)
 endif()

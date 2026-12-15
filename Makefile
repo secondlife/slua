@@ -106,7 +106,7 @@ BYTECODE_CLI_SOURCES=CLI/src/FileUtils.cpp CLI/src/Flags.cpp CLI/src/Bytecode.cp
 BYTECODE_CLI_OBJECTS=$(BYTECODE_CLI_SOURCES:%=$(BUILD)/%.o)
 BYTECODE_CLI_TARGET=$(BUILD)/slua-bytecode
 
-HARNESS_CLI_SOURCES=CLI/src/FileUtils.cpp CLI/src/Flags.cpp CLI/src/Harness.cpp CLI/src/HarnessSim.cpp CLI/src/ReplRequirer.cpp CLI/src/VfsNavigator.cpp
+HARNESS_CLI_SOURCES=CLI/src/FileUtils.cpp CLI/src/Flags.cpp CLI/src/Harness.cpp CLI/src/ReplRequirer.cpp CLI/src/VfsNavigator.cpp
 HARNESS_CLI_OBJECTS=$(HARNESS_CLI_SOURCES:%=$(BUILD)/%.o)
 HARNESS_CLI_TARGET=$(BUILD)/slua-harness
 
@@ -263,6 +263,7 @@ test: $(TESTS_TARGET) $(TEST_LINK_VM_TARGET) $(TEST_LINK_CODEGEN_TARGET) golden 
 harness-test: $(HARNESS_CLI_TARGET)
 	$(HARNESS_CLI_TARGET) --manager=tests/harness/basic.lua
 	$(HARNESS_CLI_TARGET) --manager=tests/harness/linkset.test.lua
+	$(HARNESS_CLI_TARGET) tests/harness/standalone.lua
 
 golden: slua slua-analyze
 	python3 -m tools.golden.selftest --luau $(abspath slua) --luau-analyze $(abspath slua-analyze)

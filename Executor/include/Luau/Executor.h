@@ -73,15 +73,6 @@ inline LogCallback& logCallback()
     return callback;
 }
 
-// Whatever the installed LogCallback wants to find its way back to. The
-// engine never reads it, and it is the installer's to keep valid across
-// threads for as long as its callback is installed.
-inline void*& logCallbackContext()
-{
-    static void* context = nullptr;
-    return context;
-}
-
 // Format a message and hand it to the installed LogCallback. `source`
 // identifies the origin for attribution and throttling.
 void logDebug(const char* source, const char* fmt, ...) LUA_PRINTF_ATTR(2, 3);
@@ -197,7 +188,7 @@ struct HostCallbacks
     InterruptInstallPolicy interruptInstallPolicy = InterruptInstallPolicy::Default;
     // How early, in seconds, the Threaded and Signal policies put the handler in
     // ahead of the deadline to cover delivery latency. Zero takes the policy's
-    // default. Size it from the harness's lateness stats on the target hardware.
+    // default.
     double interruptFireLead = 0.0;
     PopulateEnvironmentCallback populateEnvironment = nullptr;
 };

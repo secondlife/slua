@@ -5,6 +5,7 @@
 #include "lua.h"
 #include "lualib.h"
 #include "Luau/Executor.h"
+#include "Luau/Harness.h"
 #include "Luau/Script.h"
 #include "llsl.h"
 
@@ -3943,6 +3944,118 @@ TEST_CASE_FIXTURE(SLuaFixture, "SLExecutor serialize mid-handler roundtrip")
     checkCapture(second.host.printed, {"done"});
     // The original instance never reached the print
     CHECK(first.host.printed.empty());
+}
+
+// A VM of the host's own making, with the SL runtime state the
+// harness asks for and the harness under a global of the host's choosing
+struct HarnessManagerVM
+{
+    lua_SLRuntimeState runtime;
+    lua_State* L = luaL_newstate();
+    std::unique_ptr<Harness> harness;
+
+    explicit HarnessManagerVM(const HarnessOptions& options)
+    {
+        luaL_openlibs(L);
+        runtime.slIdentifier = LUA_SL_IDENTIFIER;
+        lua_setthreaddata(L, &runtime);
+        lua_callbacks(L)->userthread = luaSL_propagatethreaddata;
+        luaopen_sl(L, true);
+
+        harness = std::make_unique<Harness>(L, options);
+        harness->push(L);
+        lua_setglobal(L, "host");
+    }
+
+    ~HarnessManagerVM()
+    {
+        // The harness has to go while the VM is still there to let go of
+        harness.reset();
+        lua_close(L);
+    }
+
+    // Runs manager code and returns the string it returned
+    std::string run(const std::string& source)
+    {
+        std::string bytecode = Luau::compile(source);
+        REQUIRE(luau_load(L, "=manager", bytecode.data(), bytecode.size(), 0) == 0);
+        int status = lua_pcall(L, 0, 1, 0);
+        const char* text = lua_tostring(L, -1);
+        std::string result = text ? text : "";
+        lua_pop(L, 1);
+        REQUIRE_MESSAGE(status == LUA_OK, result);
+        return result;
+    }
+};
+
+// `ctx` is a map of asset name to SLua source
+static bool harnessTestAssets(void* ctx, const char* name, std::string& asset, std::string& error)
+{
+    const auto& sources = *static_cast<const std::map<std::string, std::string>*>(ctx);
+    auto found = sources.find(name);
+    if (found == sources.end())
+    {
+        error = std::string("no asset named ") + name;
+        return false;
+    }
+    asset = compileTestAsset(found->second.c_str()).bytes;
+    return true;
+}
+
+TEST_CASE_FIXTURE(SLuaFixture, "SLExecutor harness runs in a host's own VM")
+{
+    std::map<std::string, std::string> sources = {
+        {"echo", R"(
+            LLEvents:on("link_message", function(sender, num, str, id)
+                print(`heard:{num}:{str}`)
+            end)
+        )"},
+    };
+
+    HarnessOptions options;
+    options.callbacks.clockProvider = [](lua_State*) {
+        return lua_clock();
+    };
+    options.callbacks.interruptInstallPolicy = InterruptInstallPolicy::Resident;
+    options.quanta = 0.001;
+    options.assetProvider = harnessTestAssets;
+    options.assetContext = &sources;
+
+    auto manager = [](int num) {
+        return R"(
+            local script = host:spawn("echo")
+            assert(host:run_until_idle(5))
+            assert(script:post("link_message", 0, )" +
+               std::to_string(num) + R"(, "hi", ""))
+            local idle, events = host:run_until_idle(5)
+            assert(idle)
+            local texts = {}
+            for _, event in events do
+                if event.type == "output" then
+                    table.insert(texts, event.text)
+                end
+            end
+            return table.concat(texts, "|")
+        )";
+    };
+
+    // Two at once, sharing nothing
+    HarnessManagerVM first(options);
+    HarnessManagerVM second(options);
+    CHECK(first.run(manager(1)) == "heard:1:hi");
+    CHECK(second.run(manager(2)) == "heard:2:hi");
+    first.harness->addLog(LogLevel::Info, "test", "for the first only");
+    CHECK(second.harness->takeLogEntries().empty());
+    CHECK(first.harness->takeLogEntries().size() == 1);
+
+    // A name the provider doesn't know is the manager's error to catch
+    CHECK(first.run(R"(return tostring(pcall(host.spawn, host, "missing")))") == "false");
+
+    // Destroying a harness leaves what its VM still holds of it dead, not dangling
+    first.run(R"(kept = host:spawn("echo") return "")");
+    first.harness.reset();
+    CHECK(first.run(R"(return tostring(pcall(host.time, host)))") == "false");
+    CHECK(first.run(R"(return tostring(pcall(function() return kept.status end)))") == "false");
 }
 
 TEST_SUITE_END();

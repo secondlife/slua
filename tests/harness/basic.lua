@@ -110,6 +110,25 @@ local slept = expect(sleeper, { "got:1", "got:2" })
 -- the first print
 assert(slept[2].time - slept[1].time >= 0.45, "second event arrived before the sleep was served")
 
+-- What the harness does for ll.Sleep itself is only a default, a define
+-- takes its place in the scripts spawned after it
+run_for(0.6)
+local sleeps = {}
+sim:define("Sleep", function(script, seconds)
+    table.insert(sleeps, seconds)
+end)
+local unsleeper = sim:spawn(SCRIPTS .. "sleeper.lua", { name = "unsleeper" })
+settle()
+local unslept = sim:time()
+assert(unsleeper:post("link_message", 0, 3, "", KEY))
+settle()
+expect(unsleeper, { "got:3" })
+assert(#sleeps == 1 and sleeps[1] == 0.5, "the defined Sleep was not called")
+assert(unsleeper.status == "idle", "the built-in Sleep ran as well")
+assert(sim:time() - unslept < 0.4, "the script slept anyway")
+sim:define("Sleep", nil)
+unsleeper:remove()
+
 -- Faults reach the manager once, and a reset clears them
 local faulty = sim:spawn(SCRIPTS .. "faulty.lua", { name = "faulty" })
 settle()
@@ -133,6 +152,17 @@ for _, log in logs do
 end
 assert(logged, "the engine's log line for the fault did not reach the manager")
 
+-- ll.Die faults the script, and no pcall catches it
+local dier = sim:spawn(SCRIPTS .. "dier.lua", { name = "dier" })
+settle()
+assert(dier:post("link_message", 0, 0, "", KEY))
+settle()
+assert(#faults == 2 and faults[2].script == dier and faults[2].text == "script died")
+assert(#take(dier) == 0, "the script outlived ll.Die")
+assert(dier.status == "faulted")
+dier:remove()
+table.remove(faults)
+
 -- Manager-defined ll functions, typed by builtins.txt
 sim:define("GetOwner", function(script)
     return KEY
@@ -148,16 +178,17 @@ sim:define("GetObjectName", function(script)
 end)
 assert(not pcall(sim.define, sim, "NotAFunction", function() end), "unknown functions are refused")
 
-local caller = sim:spawn(SCRIPTS .. "caller.lua", { name = "caller" })
-local caller_lsl = sim:spawn(SCRIPTS .. "caller.lsl", { name = "caller_lsl" })
-
--- Defining after the spawn works too, and a define can put its caller to sleep
+-- A define can put its caller to sleep
+local caller
 local texts = {}
 sim:define("SetText", function(script, text, color, alpha)
     assert(script == caller and typeof(color) == "vector" and alpha == 1)
     table.insert(texts, text)
     script:sleep(0.3)
 end)
+
+caller = sim:spawn(SCRIPTS .. "caller.lua", { name = "caller" })
+local caller_lsl = sim:spawn(SCRIPTS .. "caller.lsl", { name = "caller_lsl" })
 
 settle()
 assert(caller:post("link_message", 0, 2, "", KEY))
@@ -283,5 +314,20 @@ expect(stateful, { "default:1", "exit:default", "entry:other" })
 assert(stateful:post("link_message", 0, 4, "", KEY))
 settle()
 expect(stateful, { "other:4" })
+
+-- A posted state_entry runs twice, as it would in the sim: once for the
+-- pending bit and once for the queued event
+assert(stateful:post("state_entry"))
+settle()
+expect(stateful, { "entry:other", "entry:other" })
+
+-- The sim only looks at the state_exit bit during a state change, so a
+-- posted state_exit runs from the queue alone
+local exiter = sim:spawn(SCRIPTS .. "stateful.lsl", { name = "exiter" })
+settle()
+expect(exiter, { "entry:default" })
+assert(exiter:post("state_exit"))
+settle()
+expect(exiter, { "exit:default" })
 
 print("harness manager tests passed")
