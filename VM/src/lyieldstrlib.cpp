@@ -1469,7 +1469,7 @@ DEFINE_YIELDABLE_EXTERN(yieldable_str_gsub, 0)
 ** =======================================================
 */
 
-// lstrlib.cpp's DFFlag::LuauOptimizeStringSplit algorithm
+// lstrlib.cpp's str_split algorithm
 static int split_unyieldable(lua_State* L, const char* s, size_t ls, const char* sep, size_t lp)
 {
     const char* end = s + ls;

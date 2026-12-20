@@ -359,7 +359,7 @@ static int textend(lua_State* L)
 
 static void addfield(lua_State* L, luaL_Strbuf* b, int i, LuaTable* t)
 {
-    if (t && unsigned(i - 1) < unsigned(t->sizearray) && ttisstring(&t->array[i - 1]))
+    if (t && unsigned(i) - 1 < unsigned(t->sizearray) && ttisstring(&t->array[i - 1]))
     {
         TString* ts = tsvalue(&t->array[i - 1]);
         luaL_addlstring(b, getstr(ts), ts->len);
@@ -929,6 +929,10 @@ DEFINE_YIELDABLE(tfind, 0)
             lua_pushinteger(L, i);
             return 1;
         }
+
+        // ServerLua: don't overflow i
+        if (i == INT_MAX)
+            break;
     }
 
     lua_pushnil(L);

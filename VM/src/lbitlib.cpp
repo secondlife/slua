@@ -7,6 +7,8 @@
 // ServerLua: for luaSL_lsl_type
 #include "llsl.h"
 
+LUAU_FASTFLAGVARIABLE(LuauNoOverflows)
+
 #define ALLONES ~0u
 #define NBITS int(8 * sizeof(unsigned))
 
@@ -189,8 +191,19 @@ static int fieldargs(lua_State* L, int farg, int* width)
     int w = luaL_optinteger(L, farg + 1, 1);
     luaL_argcheck(L, 0 <= f, farg, "field cannot be negative");
     luaL_argcheck(L, 0 < w, farg + 1, "width must be positive");
-    if (f + w > NBITS)
-        luaL_error(L, "trying to access non-existent bits");
+
+    if (FFlag::LuauNoOverflows)
+    {
+        // cast to unsigned to avoid a signed integer overflow
+        if (unsigned(f) + w > NBITS)
+            luaL_error(L, "trying to access non-existent bits");
+    }
+    else
+    {
+        if (f + w > NBITS)
+            luaL_error(L, "trying to access non-existent bits");
+    }
+
     *width = w;
     return f;
 }

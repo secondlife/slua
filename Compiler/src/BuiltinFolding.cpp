@@ -8,6 +8,8 @@
 #include <limits>
 #include <math.h>
 
+LUAU_FASTFLAGVARIABLE(LuauCompileNoOverflows)
+
 namespace Luau
 {
 namespace Compile
@@ -413,7 +415,8 @@ Constant foldBuiltin(AstNameTable& stringTable, int bfid, const Constant* args, 
             int f = bitcount(args[1].valueNumber);
             int w = count == 2 ? 1 : bitcount(args[2].valueNumber);
 
-            if (f >= 0 && w > 0 && f + w <= 32)
+            // Cast to unsigned to avoid a signed integer overflow
+            if (f >= 0 && w > 0 && (FFlag::LuauCompileNoOverflows ? unsigned(f) + w <= 32 : f + w <= 32))
             {
                 uint32_t m = ~(0xfffffffeu << (w - 1));
 
@@ -453,7 +456,8 @@ Constant foldBuiltin(AstNameTable& stringTable, int bfid, const Constant* args, 
             int f = bitcount(args[2].valueNumber);
             int w = count == 3 ? 1 : bitcount(args[3].valueNumber);
 
-            if (f >= 0 && w > 0 && f + w <= 32)
+            // Cast to unsigned to avoid a signed integer overflow
+            if (f >= 0 && w > 0 && (FFlag::LuauCompileNoOverflows ? unsigned(f) + w <= 32 : f + w <= 32))
             {
                 uint32_t m = ~(0xfffffffeu << (w - 1));
 

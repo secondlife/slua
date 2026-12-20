@@ -56,4 +56,13 @@ function testwrap()
     error("should not reach here")
 end
 
+-- Errors under a pcall that was yielded across, so the handler is found on resume
+function testpcallyield()
+    pcall(function()
+        coroutine.yield()
+        error("caught after resume")
+    end)
+    error("should not reach here")
+end
+
 return "OK"

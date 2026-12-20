@@ -231,7 +231,9 @@ struct FValueVersionSetter
 // no link dependency on the modules that define them.
 #define SLUA_REQUIRED_FFLAGS(X) \
     X("FixMathNoisePrecision") \
-    X("LuauCoroWrapFinalizeClear")
+    X("LuauCoroWrapFinalizeClear") \
+    X("LuauNoOverflows") \
+    X("LuauCompileNoOverflows")
 
 namespace Luau
 {
