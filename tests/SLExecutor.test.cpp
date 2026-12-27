@@ -4055,7 +4055,9 @@ TEST_CASE_FIXTURE(SLuaFixture, "SLExecutor harness runs in a host's own VM")
     first.run(R"(kept = host:spawn("echo") return "")");
     first.harness.reset();
     CHECK(first.run(R"(return tostring(pcall(host.time, host)))") == "false");
-    CHECK(first.run(R"(return tostring(pcall(function() return kept.status end)))") == "false");
+    CHECK(first.run(R"(return kept.status)") == "dead");
+    CHECK(first.run(R"(return kept.name)") == "echo");
+    CHECK(first.run(R"(return tostring(pcall(kept.stats, kept)))") == "false");
 }
 
 TEST_SUITE_END();

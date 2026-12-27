@@ -250,11 +250,13 @@ static const char* kSingleScriptManager = R"(
 local path = ...
 
 local slept = 0
-sim:define("Sleep", function(script, seconds)
-    slept += seconds
-end)
+local overrides = {
+    Sleep = function(script, seconds)
+        slept += seconds
+    end,
+}
 
-local spawned, script = pcall(sim.spawn, sim, path)
+local spawned, script = pcall(sim.spawn, sim, path, { overrides = overrides })
 if not spawned then
     return nil, script
 end

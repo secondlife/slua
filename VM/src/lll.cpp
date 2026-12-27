@@ -1,6 +1,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <string>
 #include <vector>
 
 #include "lgc.h"
@@ -1545,9 +1546,212 @@ static int ll_die(lua_State *L)
     return -1;
 }
 
+static int ll_vecmag(lua_State *L)
+{
+    const float *vec = luaL_checkvector(L, 1);
+    luaSL_pushfloat(L, sqrtf(vec3_dot(vec, vec)));
+    return 1;
+}
+
+static int ll_vecnorm(lua_State *L)
+{
+    const float *vec = luaL_checkvector(L, 1);
+    float normalized[3] = {vec[0], vec[1], vec[2]};
+    vec3_normalize(normalized);
+    lua_pushvector(L, normalized[0], normalized[1], normalized[2]);
+    return 1;
+}
+
+static int ll_vecdist(lua_State *L)
+{
+    const float *a = luaL_checkvector(L, 1);
+    const float *b = luaL_checkvector(L, 2);
+    float diff[3] = {a[0] - b[0], a[1] - b[1], a[2] - b[2]};
+    luaSL_pushfloat(L, sqrtf(vec3_dot(diff, diff)));
+    return 1;
+}
+
+// LLScriptLibData's operator==: elements of different types are never equal,
+// not even an integer and a float of the same value.
+static bool _list_elems_equal(lua_State *L, const TValue *a, const TValue *b)
+{
+    uint8_t type = lua_lsl_type(a);
+    if (type != lua_lsl_type(b))
+        return false;
+
+    luaA_pushvalue(L, a);
+    luaA_pushvalue(L, b);
+    bool equal = false;
+    switch ((LSLIType)type)
+    {
+    case LSLIType::LST_INTEGER:
+        equal = lua_tointeger64(L, -2, nullptr) == lua_tointeger64(L, -1, nullptr);
+        break;
+    case LSLIType::LST_FLOATINGPOINT:
+        equal = lua_tonumber(L, -2) == lua_tonumber(L, -1);
+        break;
+    case LSLIType::LST_STRING:
+        // strcmp() rather than a length-aware compare, LSL strings end at the first null
+        equal = strcmp(lua_tostring(L, -2), lua_tostring(L, -1)) == 0;
+        break;
+    case LSLIType::LST_KEY:
+    {
+        // The stored form may be compressed, the string form never is.
+        // Each call pushes its string, so `b` is at -2 by the second one.
+        const char *a_str = luaL_tolstring(L, -2, nullptr);
+        const char *b_str = luaL_tolstring(L, -2, nullptr);
+        equal = strcmp(a_str, b_str) == 0;
+        lua_pop(L, 2);
+        break;
+    }
+    case LSLIType::LST_VECTOR:
+    {
+        const float *a_vec = lua_tovector(L, -2);
+        const float *b_vec = lua_tovector(L, -1);
+        equal = a_vec[0] == b_vec[0] && a_vec[1] == b_vec[1] && a_vec[2] == b_vec[2];
+        break;
+    }
+    case LSLIType::LST_QUATERNION:
+    {
+        const float *a_quat = luaSL_checkquaternion(L, -2);
+        const float *b_quat = luaSL_checkquaternion(L, -1);
+        equal = a_quat[0] == b_quat[0] && a_quat[1] == b_quat[1] && a_quat[2] == b_quat[2] && a_quat[3] == b_quat[3];
+        break;
+    }
+    default:
+        break;
+    }
+    lua_pop(L, 2);
+    return equal;
+}
+
+static int ll_listfindlist(lua_State *L)
+{
+    luaL_checktype(L, 1, LUA_TTABLE);
+    luaL_checktype(L, 2, LUA_TTABLE);
+    luaL_checkstack(L, 4, "list search");
+
+    auto *src = hvalue(luaA_toobject(L, 1));
+    auto *test = hvalue(luaA_toobject(L, 2));
+    int src_len = luaH_getn(src);
+    int test_len = luaH_getn(test);
+
+    int found = -1;
+    // An empty test list is found at the start of anything, an empty list included
+    for (int i = 0; i <= src_len - test_len && found == -1; ++i)
+    {
+        bool matched = true;
+        for (int j = 0; j < test_len && matched; ++j)
+            matched = _list_elems_equal(L, &src->array[i + j], &test->array[j]);
+        if (matched)
+            found = i;
+    }
+
+    luaSL_pushindexlike(L, found);
+    return 1;
+}
+
+// Separators and spacers past this many are ignored
+static constexpr size_t MAX_PARSE_SPACERS = 8;
+
+// The first MAX_PARSE_SPACERS non-empty strings of the list at `idx`.
+// Anything that isn't a string is skipped, keys included.
+static std::vector<std::string> _collect_parse_tokens(lua_State *L, int idx)
+{
+    std::vector<std::string> tokens;
+    int len = lua_objlen(L, idx);
+    for (int i = 1; i <= len && tokens.size() < MAX_PARSE_SPACERS; ++i)
+    {
+        lua_rawgeti(L, idx, i);
+        if (lua_type(L, -1) == LUA_TSTRING)
+        {
+            // Up to the first null, as LSL would see it
+            const char *token = lua_tostring(L, -1);
+            if (token[0] != '\0')
+                tokens.emplace_back(token);
+        }
+        lua_pop(L, 1);
+    }
+    return tokens;
+}
+
+// The first of `tokens` that the text at `runner` starts with, or null
+static const std::string *_match_parse_token(const std::vector<std::string> &tokens, const char *runner, const char *end)
+{
+    for (const std::string &token : tokens)
+    {
+        if (token.size() <= (size_t)(end - runner) && strncmp(runner, token.data(), token.size()) == 0)
+            return &token;
+    }
+    return nullptr;
+}
+
+static void _append_parsed(lua_State *L, int &count, const char *str, size_t len)
+{
+    lua_pushlstring(L, str, len);
+    lua_rawseti(L, -2, ++count);
+}
+
+// ParseString2List and ParseStringKeepNulls only differ in whether an empty
+// piece is kept
+static int _parse_string_helper(lua_State *L, bool keep_nulls)
+{
+    const char *src = luaL_checkstring(L, 1);
+    luaL_checktype(L, 2, LUA_TTABLE);
+    luaL_checktype(L, 3, LUA_TTABLE);
+    luaL_checkstack(L, 3, "string parse");
+
+    std::vector<std::string> separators = _collect_parse_tokens(L, 2);
+    std::vector<std::string> spacers = _collect_parse_tokens(L, 3);
+
+    const char *end = src + strlen(src);
+    const char *runner = src;
+    // Where the piece of text being scanned started
+    const char *trailer = src;
+
+    lua_newtable(L);
+    int count = 0;
+
+    while (runner < end)
+    {
+        // Separators win over spacers, and the earlier of either over the later
+        const std::string *separator = _match_parse_token(separators, runner, end);
+        const std::string *spacer = separator ? nullptr : _match_parse_token(spacers, runner, end);
+        const std::string *token = separator ? separator : spacer;
+        if (token == nullptr)
+        {
+            ++runner;
+            continue;
+        }
+
+        if (runner > trailer || keep_nulls)
+            _append_parsed(L, count, trailer, runner - trailer);
+        // A spacer is kept as an entry of its own
+        if (spacer != nullptr)
+            _append_parsed(L, count, spacer->data(), spacer->size());
+        runner += token->size();
+        trailer = runner;
+    }
+
+    if (end > trailer || keep_nulls)
+        _append_parsed(L, count, trailer, end - trailer);
+    return 1;
+}
+
+static int ll_parsestring2list(lua_State *L)
+{
+    return _parse_string_helper(L, false);
+}
+
+static int ll_parsestringkeepnulls(lua_State *L)
+{
+    return _parse_string_helper(L, true);
+}
+
 // Test functions that need compat mode handling for index semantics
 static const luaL_Reg lltestcompateligiblelib[] = {
     {"GetSubString", ll_getsubstring},
+    {"ListFindList", ll_listfindlist},
     {NULL, NULL},
 };
 
@@ -1572,6 +1776,11 @@ static const luaL_Reg lltestlib[] = {
     {"Rot2Angle", ll_rot2angle},
     {"AngleBetween", ll_anglebetween},
     {"RotBetween", ll_rotbetween},
+    {"VecMag", ll_vecmag},
+    {"VecNorm", ll_vecnorm},
+    {"VecDist", ll_vecdist},
+    {"ParseString2List", ll_parsestring2list},
+    {"ParseStringKeepNulls", ll_parsestringkeepnulls},
     {NULL, NULL},
 };
 

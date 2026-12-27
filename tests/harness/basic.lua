@@ -85,9 +85,10 @@ run_for(1)
 local ticks = #take(ticker)
 assert(ticks >= 5 and ticks <= 11, `expected about 10 ticks, got {ticks}`)
 ticker:remove()
-assert(not pcall(function()
-    return ticker.status
-end), "a removed script's handle is dead")
+-- All a removed script's handle is good for is saying so
+assert(ticker.status == "dead" and ticker.name == "ticker")
+assert(not pcall(ticker.post, ticker, "link_message", 0, 0, "", KEY), "an event was posted to a removed script")
+assert(not pcall(ticker.stats, ticker), "a removed script still has stats")
 
 -- A script that never yields is preempted, and its neighbours still run
 local busy = sim:spawn(SCRIPTS .. "busy.lua", { name = "busy" })
@@ -110,24 +111,33 @@ local slept = expect(sleeper, { "got:1", "got:2" })
 -- the first print
 assert(slept[2].time - slept[1].time >= 0.45, "second event arrived before the sleep was served")
 
--- What the harness does for ll.Sleep itself is only a default, a define
--- takes its place in the scripts spawned after it
+-- What the harness does for ll.Sleep itself is only a default, an override
+-- takes its place in the script spawned with it and in no other
 run_for(0.6)
 local sleeps = {}
-sim:define("Sleep", function(script, seconds)
-    table.insert(sleeps, seconds)
-end)
-local unsleeper = sim:spawn(SCRIPTS .. "sleeper.lua", { name = "unsleeper" })
+local unsleeper = sim:spawn(SCRIPTS .. "sleeper.lua", {
+    name = "unsleeper",
+    overrides = {
+        Sleep = function(script, seconds)
+            table.insert(sleeps, seconds)
+        end,
+    },
+})
 settle()
 local unslept = sim:time()
 assert(unsleeper:post("link_message", 0, 3, "", KEY))
 settle()
 expect(unsleeper, { "got:3" })
-assert(#sleeps == 1 and sleeps[1] == 0.5, "the defined Sleep was not called")
+assert(#sleeps == 1 and sleeps[1] == 0.5, "the Sleep override was not called")
 assert(unsleeper.status == "idle", "the built-in Sleep ran as well")
 assert(sim:time() - unslept < 0.4, "the script slept anyway")
-sim:define("Sleep", nil)
 unsleeper:remove()
+
+assert(sleeper:post("link_message", 0, 4, "", KEY))
+settle()
+expect(sleeper, { "got:4" })
+assert(#sleeps == 1, "one script's override reached another script of the same file")
+run_for(0.6)
 
 -- Faults reach the manager once, and a reset clears them
 local faulty = sim:spawn(SCRIPTS .. "faulty.lua", { name = "faulty" })
@@ -163,32 +173,51 @@ assert(dier.status == "faulted")
 dier:remove()
 table.remove(faults)
 
--- Manager-defined ll functions, typed by builtins.txt
-sim:define("GetOwner", function(script)
-    return KEY
-end)
-sim:define("GetNumberOfPrims", function(script)
-    return 3
-end)
-sim:define("GetLinkName", function(script, link)
-    return `link-{link}`
-end)
-sim:define("GetObjectName", function(script)
-    error("no name here")
-end)
-assert(not pcall(sim.define, sim, "NotAFunction", function() end), "unknown functions are refused")
-
--- A define can put its caller to sleep
+-- The manager's ll functions, typed by builtins.txt
 local caller
 local texts = {}
-sim:define("SetText", function(script, text, color, alpha)
-    assert(script == caller and typeof(color) == "vector" and alpha == 1)
-    table.insert(texts, text)
-    script:sleep(0.3)
-end)
+-- A script keeps the functions it was spawned with, so what an override does
+-- can only change through something it reaches
+local count_prims = function(script)
+    return 3
+end
+local overrides = {
+    GetOwner = function(script)
+        return KEY
+    end,
+    GetNumberOfPrims = function(script)
+        return count_prims(script)
+    end,
+    GetLinkName = function(script, link)
+        return `link-{link}`
+    end,
+    GetObjectName = function(script)
+        error("no name here")
+    end,
+    -- An override can put its caller to sleep
+    SetText = function(script, text, color, alpha)
+        assert(script == caller and typeof(color) == "vector" and alpha == 1)
+        table.insert(texts, text)
+        script:sleep(0.3)
+    end,
+}
 
-caller = sim:spawn(SCRIPTS .. "caller.lua", { name = "caller" })
-local caller_lsl = sim:spawn(SCRIPTS .. "caller.lsl", { name = "caller_lsl" })
+assert(not pcall(sim.spawn, sim, SCRIPTS .. "echo.lua", { overrides = { NotAFunction = function() end } }), "an unknown function was overridden")
+assert(not pcall(sim.spawn, sim, SCRIPTS .. "echo.lua", { overrides = { GetOwner = KEY } }), "an override that isn't a function was taken")
+assert(not pcall(sim.spawn, sim, SCRIPTS .. "echo.lua", { overrides = { function() end } }), "an override with no name was taken")
+assert(not pcall(sim.spawn, sim, SCRIPTS .. "echo.lua", { overrides = "GetOwner" }), "overrides that aren't a table were taken")
+
+caller = sim:spawn(SCRIPTS .. "caller.lua", { name = "caller", overrides = overrides })
+local caller_lsl = sim:spawn(SCRIPTS .. "caller.lsl", { name = "caller_lsl", overrides = overrides })
+
+-- The scripts have a copy of the table, not the table
+overrides.GetOwner = function(script)
+    error("the table was changed after the spawn")
+end
+overrides.GetObjectDesc = function(script)
+    return "added after the spawn"
+end
+overrides.GetLinkName = nil
 
 settle()
 assert(caller:post("link_message", 0, 2, "", KEY))
@@ -206,41 +235,142 @@ local once = {
 local twice = table.clone(once)
 table.move(once, 1, #once, #twice + 1, twice)
 local called = expect(caller, twice)
-assert(called[#once + 1].time - called[1].time >= 0.25, "the define's sleep was not served")
+assert(called[#once + 1].time - called[1].time >= 0.25, "the override's sleep was not served")
 assert(#texts == 2 and texts[1] == "hi")
 expect(caller_lsl, { `owner:{KEY}`, "prims:4", "link_name:link-2" })
 
--- A define runs with its caller's window open, where nothing may step the
--- scripts or change which ones there are
+-- An override runs with its caller's window open, where nothing may step the
+-- scripts. It can spawn one and remove one.
 local inside = {}
-sim:define("GetNumberOfPrims", function(script)
+local doomed = sim:spawn(SCRIPTS .. "echo.lua", { name = "doomed" })
+settle()
+count_prims = function(script)
     inside.step = pcall(sim.step, sim)
-    inside.spawn = pcall(sim.spawn, sim, SCRIPTS .. "echo.lua")
-    inside.reset = pcall(script.reset, script)
-    inside.remove = pcall(script.remove, script)
+    inside.late = sim:spawn(SCRIPTS .. "echo.lua", { name = "late" })
+    doomed:remove()
+    inside.doomed = doomed.status
     return 3
-end)
+end
 assert(caller:post("link_message", 0, 2, "", KEY))
 settle()
-assert(inside.step == false, "sim:step ran from inside a define")
-assert(inside.spawn == false, "sim:spawn ran from inside a define")
-assert(inside.reset == false, "script:reset ran from inside a define")
-assert(inside.remove == false, "script:remove ran from inside a define")
+assert(inside.step == false, "sim:step ran from inside an override")
+assert(inside.doomed == "dead", `a script removed from an override was {inside.doomed}`)
+assert(inside.late.status == "idle")
+assert(inside.late:post("link_message", 0, 7, "", KEY))
+settle()
+expect(inside.late, { `link:0:7::string:{KEY}` })
+inside.late:remove()
 take(caller)
+
+-- A script removed by its own override gets no further
+local quitter = sim:spawn(SCRIPTS .. "caller.lua", {
+    name = "quitter",
+    overrides = {
+        GetOwner = function(script)
+            return KEY
+        end,
+        GetNumberOfPrims = function(script)
+            script:remove()
+            inside.quitter = script.status
+            return 3
+        end,
+    },
+})
+settle()
+local faults_before_quitting = #faults
+assert(quitter:post("link_message", 0, 2, "", KEY))
+settle()
+assert(inside.quitter == "dead" and quitter.status == "dead")
+-- What a removed script said has no script to its name
+for _, output in take(nil) do
+    assert(output.text ~= "prims:3", "a script carried on after removing itself")
+end
+assert(#faults == faults_before_quitting, "a script removing itself was a fault")
+
+-- A reset asked for from inside an override waits for the script to be run
+-- next, and takes with it what the script was sent in the meantime
+count_prims = function(script)
+    caller_lsl:reset()
+    inside.sent = caller_lsl:post("link_message", 0, 2, "", KEY)
+    return 3
+end
+assert(caller:post("link_message", 0, 2, "", KEY))
+settle()
+assert(inside.sent == true, "a script waiting to be reset could not be sent an event")
+expect(caller_lsl, {})
+assert(caller_lsl.status == "idle", `a script reset from an override ended up {caller_lsl.status}`)
+take(caller)
+count_prims = function(script)
+    return 3
+end
+
+-- A reset script still has its overrides
+caller_lsl:reset()
+settle()
+assert(caller_lsl:post("link_message", 0, 2, "", KEY))
+settle()
+expect(caller_lsl, { `owner:{KEY}`, "prims:4", "link_name:link-2" })
 
 -- Every type crosses between a script and the manager
 local details_id, details_params
-sim:define("GetObjectDetails", function(script, id, params)
-    details_id, details_params = id, params
-    return { 7, 1.5, "text", uuid(KEY), vector.create(1, 2, 3), quaternion(0, 0, 0, 1) }
-end)
-local types = sim:spawn(SCRIPTS .. "types.lua", { name = "types" })
+local types = sim:spawn(SCRIPTS .. "types.lua", {
+    name = "types",
+    overrides = {
+        GetObjectDetails = function(script, id, params)
+            details_id, details_params = id, params
+            return { 7, 1.5, "text", uuid(KEY), vector.create(1, 2, 3), quaternion(0, 0, 0, 1) }
+        end,
+    },
+})
 settle()
 assert(types:post("link_message", 0, 5, "five", KEY))
 settle()
 expect(types, { "number:number:string:uuid:vector:quaternion" })
 assert(typeof(details_id) == "uuid" and tostring(details_id) == KEY)
 assert(#details_params == 2 and details_params[1] == 5 and details_params[2] == "five")
+
+-- An LSL list's integers are still integers in the manager, which has
+-- tointeger() to make more of them and tonumber() to read them
+local list_types
+local list_typing = {
+    GetObjectDetails = function(script, id, params)
+        list_types = `{typeof(params[1])}:{typeof(params[2])}`
+        return { params[1], params[2], tointeger(3), 3 }
+    end,
+}
+assert(tonumber(tointeger(3)) == 3 and tostring(tointeger(-3)) == "-3")
+assert(tointeger(tointeger(3)) == tointeger(3), "tointeger changed an integer")
+assert(not pcall(tointeger, 1.5), "a fraction became an integer")
+assert(not pcall(tointeger, 2 ^ 31), "an integer wider than 32 bits was made")
+local list_typer = sim:spawn(SCRIPTS .. "listtypes.lsl", { name = "list_typer", overrides = list_typing })
+settle()
+assert(list_typer:post("link_message", 0, 1, "", KEY))
+settle()
+assert(list_types == "integer:number", `the manager got {list_types}`)
+expect(list_typer, { `types:{TYPE_INTEGER}:{TYPE_FLOAT}:{TYPE_INTEGER}:{TYPE_FLOAT}` })
+list_typer:remove()
+
+-- An SLua script has no integers to give or to be given
+local untyped = sim:spawn(SCRIPTS .. "types.lua", { name = "untyped", overrides = list_typing })
+settle()
+assert(untyped:post("link_message", 0, 5, "five", KEY))
+settle()
+assert(list_types == "number:string", `the manager got {list_types}`)
+expect(untyped, { "number:string:number:number" })
+
+-- An override is the one script's, not that of others made from the file
+local bare = sim:spawn(SCRIPTS .. "types.lua", { name = "bare" })
+settle()
+assert(bare:post("link_message", 0, 5, "five", KEY))
+assert(untyped:post("link_message", 0, 5, "five", KEY))
+local faults_before = #faults
+settle()
+expect(untyped, { "number:string:number:number" })
+assert(#faults == faults_before + 1 and faults[#faults].script == bare)
+assert(string.find(faults[#faults].text, "not implemented", 1, true), faults[#faults].text)
+table.remove(faults)
+bare:remove()
+untyped:remove()
 
 -- The event queue holds 64, and a detected event 8 records
 for i = 1, 64 do
@@ -292,7 +422,7 @@ settle()
 expect(echo, { `link:0:1::string:{KEY}` })
 assert(sim:time() >= before_steps)
 
--- The manager can put a script to sleep from outside a define too
+-- The manager can put a script to sleep from outside an override too
 echo:sleep(0.2)
 assert(echo.status == "sleeping")
 assert(echo:post("link_message", 0, 2, "", KEY))
@@ -300,6 +430,19 @@ local asked = sim:time()
 settle()
 local late = expect(echo, { `link:0:2::string:{KEY}` })
 assert(late[1].time - asked >= 0.15, "the manager's sleep was not served")
+
+-- A stopped script keeps what it had queued but is sent nothing more, and
+-- doesn't run until it is started again
+assert(echo:post("link_message", 0, 3, "", KEY))
+echo:set_running(false)
+assert(echo.status == "stopped")
+assert(echo:post("link_message", 0, 4, "", KEY) == false, "a stopped script was sent an event")
+settle()
+expect(echo, {})
+echo:set_running(true)
+settle()
+expect(echo, { `link:0:3::string:{KEY}` })
+assert(not pcall(echo.set_running, echo, 1), "set_running took something other than a boolean")
 
 -- An LSL state change runs state_exit and state_entry, and drops what was
 -- queued for the old state

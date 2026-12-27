@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <new>
 #include <thread>
 
 namespace Luau
@@ -150,7 +151,7 @@ bool HarnessValue::read(lua_State* L, int idx, HarnessValue& out, std::string& e
     return false;
 }
 
-void HarnessValue::push(lua_State* L) const
+void HarnessValue::push(lua_State* L, bool typed_list_integers) const
 {
     luaL_checkstack(L, 3, "harness value");
     std::visit(
@@ -167,7 +168,11 @@ void HarnessValue::push(lua_State* L) const
                 lua_createtable(L, (int)list.size(), 0);
                 for (size_t i = 0; i < list.size(); ++i)
                 {
-                    list[i].push(L);
+                    const int32_t* integer = std::get_if<int32_t>(&list[i].v);
+                    if (typed_list_integers && integer != nullptr)
+                        luaSL_pushinteger(L, *integer);
+                    else
+                        list[i].push(L);
                     lua_rawseti(L, -2, (int)i + 1);
                 }
             },
@@ -332,9 +337,9 @@ bool HarnessScript::hasDispatchable() const
 
 bool HarnessScript::hasPending() const
 {
-    if (getFaultKind() != FaultKind::None)
+    if (!canRun())
         return false;
-    if (hasDispatchable())
+    if (mResetPending || hasDispatchable())
         return true;
     // Detected entries the next visit will raise an event for
     for (const auto& entry : mDetected)
@@ -347,7 +352,7 @@ bool HarnessScript::hasPending() const
 
 double HarnessScript::nextWakeTime(double now) const
 {
-    if (getFaultKind() != FaultKind::None)
+    if (!canRun())
         return std::numeric_limits<double>::infinity();
 
     double ready = now;
@@ -363,6 +368,8 @@ double HarnessScript::nextWakeTime(double now) const
 
 const char* HarnessScript::statusName() const
 {
+    if (mStopped)
+        return "stopped";
     if (getFaultKind() != FaultKind::None)
         return "faulted";
     if (getSleep() > 0.0f)
@@ -373,7 +380,7 @@ const char* HarnessScript::statusName() const
 // LLScriptData::addEvent()
 bool HarnessScript::postEvent(int event, std::vector<HarnessValue> args)
 {
-    if (getFaultKind() != FaultKind::None)
+    if (!canRun())
         return false;
     const uint64_t bit = Luau::lslEventBit(event);
     if (eventHandlersKnown() && !(getEventHandlers() & bit))
@@ -391,7 +398,7 @@ bool HarnessScript::postEvent(int event, std::vector<HarnessValue> args)
 
 bool HarnessScript::postDetected(int event, std::vector<HarnessDetectedRecord> records)
 {
-    if (getFaultKind() != FaultKind::None)
+    if (!canRun())
         return false;
 
     DetectedList& list = mDetected[event];
@@ -427,15 +434,24 @@ void HarnessScript::addSleep(double seconds)
     setSleep(getSleep() + (float)seconds);
 }
 
+const std::vector<HarnessDetectedRecord>* HarnessScript::activeDetected() const
+{
+    for (const auto& [event, list] : mDetected)
+    {
+        if (Luau::lslEventBit(event) == getCurrentHandler())
+            return &list.cb;
+    }
+    return nullptr;
+}
+
 void HarnessScript::clearHostState()
 {
+    mResetPending = false;
     mQueue.clear();
     mDetected.clear();
-    mActiveDetected = nullptr;
     mTimerInterval = 0.0;
     mTimerCorrection = 0.0;
     mFrameTimeCorrection = 0.0;
-    mFaultReported = false;
     setSleep(0.0f);
 }
 
@@ -543,8 +559,6 @@ bool HarnessScript::stepOnce()
                 if (eventHandlersKnown() && !(getEventHandlers() & Luau::lslEventBit(queued.event)))
                     continue;
 
-                auto detected = mDetected.find(queued.event);
-                mActiveDetected = detected != mDetected.end() ? &detected->second.cb : nullptr;
                 result = callEventHandler(queued.event, pushQueuedArgs, &queued.args);
                 break;
             }
@@ -560,17 +574,29 @@ bool HarnessScript::stepOnce()
     case HandlerRunStatus::Ok:
     case HandlerRunStatus::StateChange:
     case HandlerRunStatus::NotRun:
-        mActiveDetected = nullptr;
         return !isYieldDue() && getSleep() <= 0.0f;
     default:
-        mActiveDetected = nullptr;
         return false;
     }
 }
 
+bool HarnessScript::resetNow()
+{
+    clearHostState();
+    return reset();
+}
+
+void HarnessScript::yieldIfRunning()
+{
+    if (harness().mWindowScript == this)
+        setForceYield(true);
+}
+
 bool HarnessScript::run(double quanta)
 {
-    if (getFaultKind() != FaultKind::None)
+    // As runInternal(): a reset another script asked for waits for this one
+    // to be run
+    if (mResetPending && !resetNow())
         return false;
 
     Harness& harness = this->harness();
@@ -595,19 +621,17 @@ bool HarnessScript::run(double quanta)
         ran = true;
         WindowScope open(harness, *this);
         RunWindow window(*this, adjusted_quanta);
-        while (stepOnce())
+        // An override can stop the script or have it reset itself
+        while (stepOnce() && !mStopped && !mResetPending)
         {
         }
     }
+    // Its own reset doesn't wait for the next visit
+    if (mResetPending && canRun())
+        resetNow();
 
     double elapsed = harness.now() - now;
     mFrameTimeCorrection = std::clamp(elapsed - quanta, 0.0, quanta);
-
-    if (getFaultKind() != FaultKind::None && !mFaultReported)
-    {
-        mFaultReported = true;
-        harness.reportFault(*this);
-    }
     return ran;
 }
 
@@ -630,15 +654,25 @@ const SLFunctionSignature& check_signature(lua_State* L, int upvalue)
     return *signature;
 }
 
-// Upvalues: compat flag, builtins.txt name
-int ll_trampoline(lua_State* L)
+// What every ll function is in a script's environment, so scripts with
+// different overrides can share one.
+// Upvalues: compat flag, builtins.txt name, the function a script without an
+// override gets. That one must not yield, being called from C.
+int ll_stub(lua_State* L)
 {
-    bool compat = lua_toboolean(L, lua_upvalueindex(1)) != 0;
     const SLFunctionSignature& signature = check_signature(L, 2);
     HarnessScript* script = HarnessScript::of(L);
-    if (script == nullptr)
-        luaL_error(L, "%s called outside a script", signature.name.c_str());
-    return script->harness().callDefine(L, *script, signature, compat);
+    if (script != nullptr && script->harness().pushOverride(*script, signature))
+    {
+        bool compat = lua_toboolean(L, lua_upvalueindex(1)) != 0;
+        return script->harness().callOverride(L, *script, signature, compat);
+    }
+
+    const int nargs = lua_gettop(L);
+    lua_pushvalue(L, lua_upvalueindex(3));
+    lua_insert(L, 1);
+    lua_call(L, nargs, LUA_MULTRET);
+    return lua_gettop(L);
 }
 
 // Upvalue: the name without its ll prefix
@@ -657,7 +691,7 @@ int ll_detected(lua_State* L)
     LUAU_ASSERT(field != nullptr);
 
     HarnessScript* script = HarnessScript::of(L);
-    const std::vector<HarnessDetectedRecord>* records = script != nullptr ? script->mActiveDetected : nullptr;
+    const std::vector<HarnessDetectedRecord>* records = script != nullptr ? script->activeDetected() : nullptr;
     if (records != nullptr && index >= 0 && (size_t)index < records->size())
     {
         const HarnessDetectedRecord& record = (*records)[index];
@@ -780,24 +814,6 @@ void sleep_until_clock(double now, double wake)
 // Harness
 // ---------------------------------------------------------------------------
 
-Harness::Harness(lua_State* L, const HarnessOptions& options)
-    : Provisioner<HarnessScript>(make_harness_callbacks(options.callbacks))
-    , mQuanta(options.quanta)
-    , mAssetProvider(options.assetProvider)
-    , mAssetContext(options.assetContext)
-    , mHostPopulate(options.callbacks.populateEnvironment)
-    , mMain(lua_mainthread(L))
-{
-    attach(L);
-}
-
-Harness::~Harness()
-{
-    LUAU_ASSERT(mWindowScript == nullptr);
-    detach();
-    mScripts.clear();
-}
-
 double Harness::now() const
 {
     return lua_clock();
@@ -845,7 +861,7 @@ void Harness::populateEnvironment(IEnvironment& environment, lua_State* L)
         const char* name;
         lua_CFunction fn;
     };
-    // What the harness does itself, unless the manager has defined otherwise
+    // What the harness does itself
     const Native natives[] = {
         {"llSleep", ll_sleep},
         {"llOwnerSay", ll_owner_say},
@@ -854,11 +870,6 @@ void Harness::populateEnvironment(IEnvironment& environment, lua_State* L)
         {"llGetUsedMemory", ll_get_used_memory},
         {"llGetFreeMemory", ll_get_free_memory},
     };
-
-    // The defines live in the host's VM, left on its main thread for the loop
-    lua_State* M = mMain;
-    lua_checkstack(M, 2);
-    lua_getref(M, mDefinesRef);
 
     for (const LLTable& table : tables)
     {
@@ -882,35 +893,34 @@ void Harness::populateEnvironment(IEnvironment& environment, lua_State* L)
                 continue;
             const char* short_name = name.c_str() + 2;
 
-            // A define goes over anything, and the detected records over
-            // whatever the test library has
-            lua_rawgetfield(M, -1, short_name);
-            const bool defined = !lua_isnil(M, -1);
-            lua_pop(M, 1);
-            const bool detected = Luau::luauSL_detected_field(signature) != nullptr;
-            if (defined || detected)
+            lua_pushboolean(L, table.compat);
+            lua_pushlstring(L, name.data(), name.size());
+
+            // The stub's third upvalue. The detected records go over
+            // whatever the test library has.
+            if (Luau::luauSL_detected_field(signature) != nullptr)
             {
                 lua_pushboolean(L, table.compat);
                 lua_pushlstring(L, name.data(), name.size());
-                lua_pushcclosure(L, defined ? ll_trampoline : ll_detected, short_name, 2);
-                lua_rawsetfield(L, -2, short_name);
-                continue;
+                lua_pushcclosure(L, ll_detected, short_name, 2);
+            }
+            else
+            {
+                lua_rawgetfield(L, -3, short_name);
+                if (lua_isnil(L, -1))
+                {
+                    lua_pop(L, 1);
+                    lua_pushstring(L, short_name);
+                    lua_pushcclosure(L, ll_unimplemented, short_name, 1);
+                }
             }
 
-            lua_rawgetfield(L, -1, short_name);
-            bool present = !lua_isnil(L, -1);
-            lua_pop(L, 1);
-            if (present)
-                continue;
-
-            lua_pushstring(L, short_name);
-            lua_pushcclosure(L, ll_unimplemented, short_name, 1);
+            lua_pushcclosure(L, ll_stub, short_name, 3);
             lua_rawsetfield(L, -2, short_name);
         }
 
         lua_pop(L, 1);
     }
-    lua_pop(M, 1);
 
     lua_pushcfunction(L, script_print, "print");
     lua_setglobal(L, "print");
@@ -985,7 +995,12 @@ std::shared_ptr<IImage> Harness::getImage(const std::string& name, std::string& 
     return image;
 }
 
-std::shared_ptr<HarnessScript> Harness::spawn(const std::string& name, const std::string& label, ScriptConfig config, std::string& error)
+std::shared_ptr<HarnessScript> Harness::spawn(
+    const std::string& name,
+    const std::string& label,
+    ScriptConfig config,
+    std::string& error
+)
 {
     std::shared_ptr<IImage> image = getImage(name, error);
     if (image == nullptr)
@@ -1012,9 +1027,17 @@ std::shared_ptr<HarnessScript> Harness::spawn(const std::string& name, const std
 bool Harness::runStep()
 {
     bool ran = false;
-    // Nothing can spawn or remove a script mid-step: see requireOutsideWindow()
-    for (const std::shared_ptr<HarnessScript>& script : mScripts)
+    // A copy, since an override can spawn and remove scripts mid-step. One
+    // spawned waits for the next step, and one removed is left stopped.
+    const std::vector<std::shared_ptr<HarnessScript>> scripts = mScripts;
+    for (const std::shared_ptr<HarnessScript>& script : scripts)
+    {
+        if (!script->canRun())
+            continue;
         ran |= script->run(mQuanta);
+        if (script->getFaultKind() != FaultKind::None)
+            reportFault(*script);
+    }
     return ran;
 }
 
@@ -1080,8 +1103,15 @@ struct HarnessHandle
 
 struct ScriptHandle
 {
-    HarnessScript* script;
+    // Expired once the script has been removed
+    std::weak_ptr<HarnessScript> script;
+    std::string name;
 };
+
+void destroy_script_handle(lua_State*, void* handle)
+{
+    static_cast<ScriptHandle*>(handle)->~ScriptHandle();
+}
 
 const char* log_level_name(LogLevel level)
 {
@@ -1104,9 +1134,11 @@ HarnessScript& check_script(lua_State* L, int idx)
     auto* handle = static_cast<ScriptHandle*>(lua_touserdatatagged(L, idx, kScriptHandleTag));
     if (handle == nullptr)
         luaL_typeerror(L, idx, kScriptHandleType);
-    if (handle->script == nullptr)
+    // The harness keeps it alive past this
+    HarnessScript* script = handle->script.lock().get();
+    if (script == nullptr)
         luaL_error(L, "script has been removed");
-    return *handle->script;
+    return *script;
 }
 
 // The pushed object, which every harness method takes as its self
@@ -1185,37 +1217,30 @@ bool check_registered(lua_State* L, int tag, const char* type_name)
 namespace
 {
 
-struct DefineCall
+struct OverrideCall
 {
-    int defines_ref = LUA_NOREF;
     int handle_ref = LUA_NOREF;
-    const char* short_name = nullptr;
     const std::vector<HarnessValue>* args = nullptr;
     bool returns = false;
 
-    bool found = false;
     bool read_ok = true;
     HarnessValue result;
     std::string error;
 };
 
-// Everything callDefine() does in the manager's VM, under lua_cpcall() so
-// nothing raised there unwinds into the calling script's VM
-int define_trampoline(lua_State* M)
+// Calls the override, its second argument, in the manager's VM. Run under
+// lua_pcall() so nothing raised there unwinds into the calling script's VM.
+int override_trampoline(lua_State* M)
 {
-    DefineCall& call = *static_cast<DefineCall*>(lua_tolightuserdata(M, 1));
+    OverrideCall& call = *static_cast<OverrideCall*>(lua_tolightuserdata(M, 1));
     const int nargs = (int)call.args->size();
-    luaL_checkstack(M, nargs + 4, "define arguments");
-
-    lua_getref(M, call.defines_ref);
-    lua_rawgetfield(M, -1, call.short_name);
-    if (lua_isnil(M, -1))
-        return 0;
-    call.found = true;
+    luaL_checkstack(M, nargs + 2, "override arguments");
 
     lua_getref(M, call.handle_ref);
+    // A list's elements have no declared type to be coerced back to, so its
+    // integers have to still be integers if the manager returns them
     for (const HarnessValue& arg : *call.args)
-        arg.push(M);
+        arg.push(M, true);
     lua_call(M, nargs + 1, call.returns ? 1 : 0);
 
     if (call.returns)
@@ -1225,15 +1250,36 @@ int define_trampoline(lua_State* M)
 
 } // namespace
 
-int Harness::callDefine(lua_State* L, HarnessScript& script, const SLFunctionSignature& signature, bool compat)
+bool Harness::pushOverride(const HarnessScript& script, const SLFunctionSignature& signature)
+{
+    if (script.mOverridesRef == LUA_NOREF)
+        return false;
+
+    lua_State* M = mScriptCallThread;
+    lua_checkstack(M, 4);
+    lua_pushvalue(M, 1);
+    lua_getref(M, script.mOverridesRef);
+    lua_rawgetfield(M, -1, signature.name.c_str() + 2);
+    lua_remove(M, -2);
+    if (!lua_isnil(M, -1))
+        return true;
+    lua_settop(M, 1);
+    return false;
+}
+
+int Harness::callOverride(lua_State* L, HarnessScript& script, const SLFunctionSignature& signature, bool compat)
 {
     const char* short_name = signature.name.c_str() + 2;
-    lua_State* M = mCaller;
-    LUAU_ASSERT(M != nullptr);
+    lua_State* M = mScriptCallThread;
+    // What the thread's stack goes back to: the trampoline alone
+    const int base = 1;
 
     const int nparams = (int)signature.params.size();
     if (lua_gettop(L) < nparams)
+    {
+        lua_settop(M, base);
         luaL_error(L, "ll.%s expects %d arguments, got %d", short_name, nparams, lua_gettop(L));
+    }
 
     std::string error;
     std::vector<HarnessValue> args(nparams);
@@ -1246,18 +1292,20 @@ int Harness::callDefine(lua_State* L, HarnessScript& script, const SLFunctionSig
         if (i == 3 && signature.name == "llMessageLinked")
             type = Luau::LST_STRING;
         if (!HarnessValue::read(L, i + 1, args[i], error) || !args[i].coerce(type, false, error))
+        {
+            lua_settop(M, base);
             luaL_error(L, "ll.%s argument %d (%s): %s", short_name, i + 1, param.name.c_str(), error.c_str());
+        }
     }
 
-    DefineCall call;
-    call.defines_ref = mDefinesRef;
+    OverrideCall call;
     call.handle_ref = script.mHandleRef;
-    call.short_name = short_name;
     call.args = &args;
     call.returns = signature.returnType != Luau::LST_NULL;
 
-    const int base = lua_gettop(M);
-    if (lua_cpcall(M, define_trampoline, &call) != LUA_OK)
+    lua_pushlightuserdata(M, &call);
+    lua_insert(M, -2);
+    if (lua_pcall(M, 2, 0, 0) != LUA_OK)
     {
         error = lua_type(M, -1) == LUA_TSTRING ? lua_tostring(M, -1) : "error in manager function";
         lua_settop(M, base);
@@ -1265,9 +1313,6 @@ int Harness::callDefine(lua_State* L, HarnessScript& script, const SLFunctionSig
     }
     lua_settop(M, base);
 
-    // Removed since the script's environment was built
-    if (!call.found)
-        luaL_error(L, "ll.%s is not implemented in this harness", short_name);
     if (!call.returns)
         return 0;
 
@@ -1282,10 +1327,10 @@ int Harness::callDefine(lua_State* L, HarnessScript& script, const SLFunctionSig
 // Manager bindings
 // ---------------------------------------------------------------------------
 
-void Harness::requireOutsideWindow(lua_State* L, const char* what)
+void Harness::checkOutsideWindow(lua_State* L, const char* what)
 {
     if (mWindowScript != nullptr)
-        luaL_error(L, "%s cannot be called while a script is running (from a define)", what);
+        luaL_error(L, "%s cannot be called while a script is running (from an override)", what);
 }
 
 int Harness::pushEvents(lua_State* L)
@@ -1348,14 +1393,35 @@ int Harness::pushEvents(lua_State* L)
     return 1;
 }
 
+// Pushes a validated, frozen copy of the overrides table at `idx`
+static void clone_overrides(lua_State* L, int idx)
+{
+    lua_newtable(L);
+    int clone_idx = lua_gettop(L);
+
+    lua_pushnil(L);
+    while (lua_next(L, idx) != 0)
+    {
+        if (lua_type(L, -2) != LUA_TSTRING)
+            luaL_error(L, "overrides are keyed by function name, not by a %s", luaL_typename(L, -2));
+        const char* name = lua_tostring(L, -2);
+        if (Luau::luauSL_find_function((std::string("ll") + name).c_str()) == nullptr)
+            luaL_error(L, "ll.%s is not a function in builtins.txt (name it without its ll prefix)", name);
+        if (!lua_isfunction(L, -1))
+            luaL_error(L, "the override for ll.%s is a %s, not a function", name, luaL_typename(L, -1));
+        lua_rawsetfield(L, clone_idx, name);
+    }
+    lua_setreadonly(L, clone_idx, true);
+}
+
 int Harness::harness_spawn(lua_State* L)
 {
     Harness& harness = check_harness(L, 1);
-    harness.requireOutsideWindow(L, "spawn");
 
     std::string name = luaL_checkstring(L, 2);
     std::string label = name;
     ScriptConfig config;
+    int overrides_idx = 0;
     if (lua_istable(L, 3))
     {
         lua_getfield(L, 3, "name");
@@ -1365,6 +1431,17 @@ int Harness::harness_spawn(lua_State* L)
         if (!lua_isnil(L, -1))
             config.memoryLimit = luaL_checkinteger(L, -1);
         lua_pop(L, 2);
+
+        lua_getfield(L, 3, "overrides");
+        if (lua_istable(L, -1))
+        {
+            clone_overrides(L, lua_gettop(L));
+            overrides_idx = lua_gettop(L);
+        }
+        else if (!lua_isnil(L, -1))
+        {
+            luaL_error(L, "overrides is a %s, not a table", luaL_typename(L, -1));
+        }
     }
 
     std::string error;
@@ -1372,37 +1449,16 @@ int Harness::harness_spawn(lua_State* L)
     if (script == nullptr)
         luaL_error(L, "%s", error.c_str());
 
-    auto* handle = static_cast<ScriptHandle*>(lua_newuserdatataggedwithmetatable(L, sizeof(ScriptHandle), kScriptHandleTag));
-    handle->script = script.get();
+    if (overrides_idx != 0)
+    {
+        lua_pushvalue(L, overrides_idx);
+        script->mOverridesRef = lua_ref(L, -1);
+        lua_pop(L, 1);
+    }
+
+    new (lua_newuserdatataggedwithmetatable(L, sizeof(ScriptHandle), kScriptHandleTag)) ScriptHandle{script, script->mName};
     script->mHandleRef = lua_ref(L, -1);
     return 1;
-}
-
-int Harness::harness_define(lua_State* L)
-{
-    Harness& harness = check_harness(L, 1);
-    std::string name = luaL_checkstring(L, 2);
-    if (!lua_isnil(L, 3))
-        luaL_checktype(L, 3, LUA_TFUNCTION);
-
-    if (Luau::luauSL_find_function(("ll" + name).c_str()) == nullptr)
-        luaL_error(L, "ll.%s is not a function in builtins.txt (pass the name without its ll prefix)", name.c_str());
-
-    lua_getref(L, harness.mDefinesRef);
-    lua_rawgetfield(L, -1, name.c_str());
-    const bool was_defined = !lua_isnil(L, -1);
-    lua_pop(L, 1);
-    lua_pushvalue(L, 3);
-    lua_rawsetfield(L, -2, name.c_str());
-
-    // Environments are built around the names defined at the time, so the
-    // next spawn needs new ones
-    if (was_defined == lua_isnil(L, 3))
-    {
-        harness.mEnvironments.clear();
-        harness.mImages.clear();
-    }
-    return 0;
 }
 
 int Harness::harness_step(lua_State* L)
@@ -1410,8 +1466,7 @@ int Harness::harness_step(lua_State* L)
     Harness& harness = check_harness(L, 1);
     int count = luaL_optinteger(L, 2, 1);
 
-    harness.requireOutsideWindow(L, "step");
-    CallerScope caller(harness, L);
+    harness.checkOutsideWindow(L, "step");
     bool ran = false;
     for (int i = 0; i < count; ++i)
         ran |= harness.runStep();
@@ -1425,8 +1480,7 @@ int Harness::harness_run_for(lua_State* L)
     Harness& harness = check_harness(L, 1);
     double seconds = luaL_checknumber(L, 2);
 
-    harness.requireOutsideWindow(L, "run_for");
-    CallerScope caller(harness, L);
+    harness.checkOutsideWindow(L, "run_for");
     harness.runTimed(seconds, false);
     return harness.pushEvents(L);
 }
@@ -1436,8 +1490,7 @@ int Harness::harness_run_until_idle(lua_State* L)
     Harness& harness = check_harness(L, 1);
     double seconds = luaL_optnumber(L, 2, std::numeric_limits<double>::infinity());
 
-    harness.requireOutsideWindow(L, "run_until_idle");
-    CallerScope caller(harness, L);
+    harness.checkOutsideWindow(L, "run_until_idle");
     bool idle = harness.runTimed(seconds, true);
 
     lua_pushboolean(L, idle);
@@ -1452,16 +1505,20 @@ int Harness::harness_time(lua_State* L)
 
 int Harness::script_index(lua_State* L)
 {
-    HarnessScript& script = check_script(L, 1);
+    auto* handle = static_cast<ScriptHandle*>(lua_touserdatatagged(L, 1, kScriptHandleTag));
+    if (handle == nullptr)
+        luaL_typeerror(L, 1, kScriptHandleType);
     const char* key = luaL_checkstring(L, 2);
+    // Answered once the script is gone, where the methods raise when called
     if (strcmp(key, "status") == 0)
     {
-        lua_pushstring(L, script.statusName());
+        std::shared_ptr<HarnessScript> script = handle->script.lock();
+        lua_pushstring(L, script != nullptr ? script->statusName() : "dead");
         return 1;
     }
     if (strcmp(key, "name") == 0)
     {
-        lua_pushlstring(L, script.mName.data(), script.mName.size());
+        lua_pushlstring(L, handle->name.data(), handle->name.size());
         return 1;
     }
     lua_rawgetfield(L, lua_upvalueindex(1), key);
@@ -1522,6 +1579,16 @@ int Harness::script_sleep(lua_State* L)
     return 0;
 }
 
+int Harness::script_set_running(lua_State* L)
+{
+    HarnessScript& script = check_script(L, 1);
+    luaL_checktype(L, 2, LUA_TBOOLEAN);
+    script.mStopped = !lua_toboolean(L, 2);
+    if (script.mStopped)
+        script.yieldIfRunning();
+    return 0;
+}
+
 int Harness::script_fault(lua_State* L)
 {
     HarnessScript& script = check_script(L, 1);
@@ -1543,9 +1610,17 @@ int Harness::script_used_memory(lua_State* L)
 int Harness::script_reset(lua_State* L)
 {
     HarnessScript& script = check_script(L, 1);
-    script.harness().requireOutsideWindow(L, "script:reset");
-    script.clearHostState();
-    if (!script.reset())
+    Harness& harness = script.harness();
+    // As reset_other_script_func(): mid-window, only a faulted script is
+    // reset on the spot. A live one is reset when it is next run, losing any
+    // events posted to it until then.
+    if (harness.mWindowScript != nullptr && script.getFaultKind() == FaultKind::None)
+    {
+        script.mResetPending = true;
+        script.yieldIfRunning();
+        return 0;
+    }
+    if (!script.resetNow())
         luaL_error(L, "failed to reset %s", script.mName.c_str());
     return 0;
 }
@@ -1554,15 +1629,16 @@ int Harness::script_remove(lua_State* L)
 {
     HarnessScript& script = check_script(L, 1);
     Harness& harness = script.harness();
-    harness.requireOutsideWindow(L, "script:remove");
 
-    static_cast<ScriptHandle*>(lua_touserdatatagged(L, 1, kScriptHandleTag))->script = nullptr;
     lua_unref(L, script.mHandleRef);
-    auto found = std::find_if(harness.mScripts.begin(), harness.mScripts.end(), [&](const std::shared_ptr<HarnessScript>& entry) {
-        return entry.get() == &script;
-    });
-    if (found != harness.mScripts.end())
-        harness.mScripts.erase(found);
+    lua_unref(L, script.mOverridesRef);
+    script.mHandleRef = script.mOverridesRef = LUA_NOREF;
+    // Mid-step the script outlives this, held by the step, but dead to the
+    // manager and never run again
+    static_cast<ScriptHandle*>(lua_touserdatatagged(L, 1, kScriptHandleTag))->script.reset();
+    script.mStopped = true;
+    script.yieldIfRunning();
+    harness.mScripts.erase(std::find(harness.mScripts.begin(), harness.mScripts.end(), script.shared_from_this()));
     return 0;
 }
 
@@ -1590,7 +1666,6 @@ void Harness::registerMetatables(lua_State* L)
 
     static const luaL_Reg harness_methods[] = {
         {"spawn", harness_spawn},
-        {"define", harness_define},
         {"step", harness_step},
         {"run_for", harness_run_for},
         {"run_until_idle", harness_run_until_idle},
@@ -1608,6 +1683,7 @@ void Harness::registerMetatables(lua_State* L)
     static const luaL_Reg script_methods[] = {
         {"post", script_post},
         {"sleep", script_sleep},
+        {"set_running", script_set_running},
         {"fault", script_fault},
         {"used_memory", script_used_memory},
         {"reset", script_reset},
@@ -1623,46 +1699,73 @@ void Harness::registerMetatables(lua_State* L)
     lua_pushcclosure(L, script_index, "__index", 1);
     lua_setfield(L, -2, "__index");
     lua_setuserdatametatable(L, kScriptHandleTag);
+    lua_setuserdatadtor(L, kScriptHandleTag, destroy_script_handle);
 }
 
-void Harness::attach(lua_State* L)
+// The manager's tointeger(): a plain number inside a list reaches LSL as a float
+static int manager_tointeger(lua_State* L)
+{
+    if (lua_type(L, 1) == LUA_TINTEGER)
+    {
+        lua_settop(L, 1);
+        return 1;
+    }
+
+    double number = luaL_checknumber(L, 1);
+    if (number != floor(number) || number < -2147483648.0 || number > 2147483647.0)
+        luaL_error(L, "number is not a 32-bit integer");
+    luaSL_pushinteger(L, (int32_t)number);
+    return 1;
+}
+
+Harness::Harness(lua_State* L, const HarnessOptions& options)
+    : Provisioner<HarnessScript>(make_harness_callbacks(options.callbacks))
+    , mQuanta(options.quanta)
+    , mAssetProvider(options.assetProvider)
+    , mAssetContext(options.assetContext)
+    , mHostPopulate(options.callbacks.populateEnvironment)
 {
     if (!LUAU_IS_SL_VM(L))
         luaL_error(L, "the harness needs a VM with the SL runtime state installed");
 
     registerMetatables(L);
 
+    lua_pushcfunction(L, manager_tointeger, "tointeger");
+    lua_setglobal(L, "tointeger");
+
+    mScriptCallThread = lua_newthread(L);
+    mScriptCallThreadRef = lua_ref(L, -1);
+    lua_pop(L, 1);
+    lua_pushcfunction(mScriptCallThread, override_trampoline, "override");
+
     auto* handle = static_cast<HarnessHandle*>(lua_newuserdatataggedwithmetatable(L, sizeof(HarnessHandle), kHarnessHandleTag));
     handle->harness = this;
     mSelfRef = lua_ref(L, -1);
     lua_pop(L, 1);
-
-    lua_newtable(L);
-    mDefinesRef = lua_ref(L, -1);
-    lua_pop(L, 1);
 }
 
 // Whatever the VM still holds of the harness is left pointing at nothing
-void Harness::detach()
+Harness::~Harness()
 {
-    lua_State* L = mMain;
+    LUAU_ASSERT(mWindowScript == nullptr);
+
+    lua_State* L = mScriptCallThread;
     lua_checkstack(L, 1);
 
+    // The scripts' handles go dead with the scripts
     for (const std::shared_ptr<HarnessScript>& script : mScripts)
     {
-        lua_getref(L, script->mHandleRef);
-        if (auto* handle = static_cast<ScriptHandle*>(lua_touserdatatagged(L, -1, kScriptHandleTag)))
-            handle->script = nullptr;
-        lua_pop(L, 1);
         lua_unref(L, script->mHandleRef);
-        script->mHandleRef = LUA_NOREF;
+        lua_unref(L, script->mOverridesRef);
     }
 
     lua_getref(L, mSelfRef);
     static_cast<HarnessHandle*>(lua_touserdatatagged(L, -1, kHarnessHandleTag))->harness = nullptr;
     lua_pop(L, 1);
     lua_unref(L, mSelfRef);
-    lua_unref(L, mDefinesRef);
+    lua_unref(L, mScriptCallThreadRef);
+
+    mScripts.clear();
 }
 
 void Harness::push(lua_State* L) const

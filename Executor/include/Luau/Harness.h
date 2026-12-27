@@ -52,7 +52,9 @@ struct HarnessValue
 
     // Never raises, so it is safe on a VM the caller isn't running under
     static bool read(lua_State* L, int idx, HarnessValue& out, std::string& error, bool in_list = false);
-    void push(lua_State* L) const;
+    // With `typed_list_integers`, integers inside a list stay integers even
+    // outside LSL, so the list can come back with its types.
+    void push(lua_State* L, bool typed_list_integers = false) const;
 
     // Rewrites this into the alternative push() needs for a declared type.
     // With `bool_is_integer` off a boolean offered as an integer is kept,
@@ -102,7 +104,10 @@ public:
     // The harness that provisioned this script
     Harness& harness() const;
 
-    // One scheduler visit, LLScriptData::runInternal(). True if a window opened.
+    // Neither stopped nor faulted
+    bool canRun() const { return !mStopped && getFaultKind() == FaultKind::None; }
+    // One scheduler visit of a script that can run, LLScriptData::runInternal().
+    // True if a window opened.
     bool run(double quanta);
 
     bool postEvent(int event, std::vector<HarnessValue> args);
@@ -110,14 +115,20 @@ public:
     void setTimerEvent(double interval);
     void addSleep(double seconds);
     void clearHostState();
+    // The host's state and the engine's. False if the script faulted over it.
+    bool resetNow();
+    // If its window is open, it gets no further than its next safepoint
+    void yieldIfRunning();
 
     // Whether a visit would find anything to raise or dispatch. Never true of
-    // a faulted script, and says nothing of a sleep or an armed timer.
+    // a stopped or faulted script, and says nothing of a sleep or an armed timer.
     bool hasPending() const;
     // The clock time run() next has something to do: `now` if it already
     // does, infinity if it never will unprompted
     double nextWakeTime(double now) const;
     const char* statusName() const;
+    // The records of the detected event whose handler is in flight, if one is
+    const std::vector<HarnessDetectedRecord>* activeDetected() const;
 
     const char* faultKindName() const;
     // The most detailed description the script has of its fault
@@ -126,9 +137,13 @@ public:
     std::string mName;
     HarnessScriptStats mStats;
     int mHandleRef = LUA_NOREF;
-    bool mFaultReported = false;
-    // CB list of the detected event whose handler is in flight
-    const std::vector<HarnessDetectedRecord>* mActiveDetected = nullptr;
+    // A frozen clone of the overrides table it was spawned with, in the
+    // manager's VM
+    int mOverridesRef = LUA_NOREF;
+    // As after llSetScriptState(name, FALSE)
+    bool mStopped = false;
+    // A reset asked for from an override, due the next time the script is run
+    bool mResetPending = false;
 
 private:
     // LLScriptDetectedList: posts accumulate in `working` and move to `cb` when
@@ -187,7 +202,7 @@ class Harness final : public Provisioner<HarnessScript>
 {
 public:
     Harness(lua_State* L, const HarnessOptions& options);
-    // Has to run before that VM closes, and not from inside a define.
+    // Has to run before that VM closes, and not from inside an override.
     // Every handle the VM still holds goes dead.
     ~Harness();
 
@@ -210,7 +225,11 @@ public:
     // For the natives the scripts call
 
     void populateEnvironment(IEnvironment& environment, lua_State* L);
-    int callDefine(lua_State* L, HarnessScript& script, const SLFunctionSignature& signature, bool compat);
+    // Leaves the script's override for the function on the manager's stack,
+    // if it has one
+    bool pushOverride(const HarnessScript& script, const SLFunctionSignature& signature);
+    // Calls what pushOverride() left
+    int callOverride(lua_State* L, HarnessScript& script, const SLFunctionSignature& signature, bool compat);
     void output(HarnessScript& script, const char* text);
     void reportFault(HarnessScript& script);
 
@@ -219,12 +238,8 @@ public:
 
 private:
     static void registerMetatables(lua_State* L);
-    // The VM's side of the constructor and destructor
-    void attach(lua_State* L);
-    void detach();
 
     static int harness_spawn(lua_State* L);
-    static int harness_define(lua_State* L);
     static int harness_step(lua_State* L);
     static int harness_run_for(lua_State* L);
     static int harness_run_until_idle(lua_State* L);
@@ -233,6 +248,7 @@ private:
     static int script_index(lua_State* L);
     static int script_post(lua_State* L);
     static int script_sleep(lua_State* L);
+    static int script_set_running(lua_State* L);
     static int script_fault(lua_State* L);
     static int script_used_memory(lua_State* L);
     static int script_reset(lua_State* L);
@@ -242,7 +258,12 @@ private:
     std::shared_ptr<IImage> getImage(const std::string& name, std::string& error);
     // Null with `error` holding the whole message. `config.scriptId` is
     // replaced by `label`.
-    std::shared_ptr<HarnessScript> spawn(const std::string& name, const std::string& label, ScriptConfig config, std::string& error);
+    std::shared_ptr<HarnessScript> spawn(
+        const std::string& name,
+        const std::string& label,
+        ScriptConfig config,
+        std::string& error
+    );
     // Pushes what the scripts said and which of them faulted since the last
     // call, oldest first, as the array every stepping call returns last
     int pushEvents(lua_State* L);
@@ -252,32 +273,12 @@ private:
     // Runss for `seconds`, sleeping to the next due time whenever a step
     // ran nothing, and stopping early once idle if `until_idle`. True if idle.
     bool runTimed(double seconds, bool until_idle);
-    // Raises in `L` when called from a define, which runs with a script's
-    // window open
-    void requireOutsideWindow(lua_State* L, const char* what);
+    // Raises in `L` when called from an override, which runs with a script's
+    // window open. Stepping there would run a script inside a script.
+    void checkOutsideWindow(lua_State* L, const char* what);
     // The earliest nextWakeTime() of any script
     double nextWakeTime(double now) const;
     bool allIdle() const;
-
-    // Marks `L` as the thread stepping the scripts for as long as it lives,
-    // which is the thread defines run on
-    struct CallerScope
-    {
-        CallerScope(Harness& harness, lua_State* L)
-            : harness(harness)
-            , previous(harness.mCaller)
-        {
-            harness.mCaller = L;
-        }
-
-        ~CallerScope()
-        {
-            harness.mCaller = previous;
-        }
-
-        Harness& harness;
-        lua_State* previous;
-    };
 
     // By flavor (is_lsl) and API version
     std::map<std::pair<bool, uint32_t>, std::shared_ptr<IEnvironment>> mEnvironments;
@@ -287,6 +288,7 @@ private:
         std::string asset;
         std::shared_ptr<IImage> image;
     };
+    // By asset name
     std::unordered_map<std::string, CachedImage> mImages;
     std::vector<std::shared_ptr<HarnessScript>> mScripts;
 
@@ -295,12 +297,12 @@ private:
     void* mAssetContext = nullptr;
     PopulateEnvironmentCallback mHostPopulate = nullptr;
 
-    lua_State* mMain = nullptr;
-    lua_State* mCaller = nullptr;
     int mSelfRef = LUA_NOREF;
-    // A table of the manager's ll functions, by name without the ll
-    // prefix. An environment only routes the names defined when it was built.
-    int mDefinesRef = LUA_NOREF;
+    // A thread of the manager's VM for what it runs on a script's behalf,
+    // which today is overrides. The function that calls them sits at the
+    // bottom of its stack.
+    lua_State* mScriptCallThread = nullptr;
+    int mScriptCallThreadRef = LUA_NOREF;
 
     struct Event
     {
