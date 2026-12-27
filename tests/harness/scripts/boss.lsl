@@ -1,4 +1,5 @@
-// Stops, starts and resets the script named by a link message's string
+// Stops, starts and resets the script named by a link message's string, or
+// sends the string on to the linkset
 default
 {
     state_entry()
@@ -16,5 +17,7 @@ default
             llResetOtherScript(str);
         else if (num == 23)
             llOwnerSay("state:" + (string)llGetScriptState(str));
+        else if (num == 24)
+            llMessageLinked(LINK_SET, 7, str, "not-a-key");
     }
 }

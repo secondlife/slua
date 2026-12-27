@@ -14,7 +14,6 @@
 #include <limits>
 #include <map>
 #include <memory>
-#include <mutex>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -50,7 +49,7 @@ struct HarnessValue
 
     const char* typeName() const;
 
-    // Never raises, so it is safe on a VM the caller isn't running under
+    // Can raise in `L`, so only on the caller's own VM or under a pcall
     static bool read(lua_State* L, int idx, HarnessValue& out, std::string& error, bool in_list = false);
     // With `typed_list_integers`, integers inside a list stay integers even
     // outside LSL, so the list can come back with its types.
@@ -325,8 +324,6 @@ private:
     };
     std::vector<Event> mEvents;
 
-    // Locked because the watchdog thread logs too
-    std::mutex mLogMutex;
     std::vector<HarnessLogEntry> mLogEntries;
 };
 

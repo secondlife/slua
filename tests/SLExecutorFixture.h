@@ -96,8 +96,6 @@ struct TestProvisioner : Luau::Executor::Provisioner<TestHostScript>, FakeQuanta
         callbacks.setTimerEventCb = set_timer_event;
         callbacks.eventHandlerRegistrationCb = handler_registration;
         callbacks.quantaClockProvider = FakeQuantaClock::read;
-        // The fake clock only moves when the test says, no use for a watchdog thread
-        callbacks.interruptInstallPolicy = Luau::Executor::InterruptInstallPolicy::Resident;
         callbacks.populateEnvironment = populate_environment;
         return callbacks;
     }

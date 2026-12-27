@@ -1279,6 +1279,17 @@ int luaSL_pushuuidstring(lua_State *L, const char *str)
     return luaSL_pushuuidlstring(L, str, strlen(str));
 }
 
+int luaSL_trypushuuidlstring(lua_State *L, const char *str, size_t len)
+{
+    if (len == 0)
+        return push_uuid_common(L, NULL_UUID, UUID_BYTES, true);
+
+    char uuid_bytes[UUID_BYTES] = {0};
+    if (!parse_uuid_str(str, len, uuid_bytes, true))
+        return 0;
+    return push_uuid_common(L, uuid_bytes, UUID_BYTES, true);
+}
+
 static int lsl_to_integer(lua_State *L)
 {
     luaL_checkany(L, 1);

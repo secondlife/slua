@@ -159,6 +159,23 @@ boss:set_running(true)
 order(22, "boss")
 assert(take(boss) == "boss:entry", "a script did not reset itself")
 
+-- An LSL sender's id is a string to the manager as well, uuid or not
+local lsl_seen
+rig.on_message = function(sender, target, num, str, id)
+    lsl_seen = `{typeof(id)}:{id}`
+end
+order(24, "hello")
+assert(lsl_seen == "string:not-a-key", `the manager got [{lsl_seen}]`)
+assert(take(elsewhere) == "link:2:7:hello:string:not-a-key")
+take(worker)
+rig.on_message = nil
+
+-- An SLua script's booleans reach an override as booleans
+Linkset.overrides.SetScriptState(boss, "worker", false)
+assert(worker.status == "stopped", "false did not stop a script")
+Linkset.overrides.SetScriptState(boss, "worker", true)
+assert(worker.status ~= "stopped", "true did not start a script")
+
 -- A script's reach ends at its own prim
 order(20, "elsewhere")
 assert(elsewhere.status == "idle", "a script in another prim was stopped")

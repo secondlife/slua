@@ -161,7 +161,15 @@ void HarnessValue::push(lua_State* L, bool typed_list_integers) const
             [&](int32_t i) { luaSL_pushnativeinteger(L, i); },
             [&](double d) { lua_pushnumber(L, d); },
             [&](const std::string& str) { lua_pushlstring(L, str.data(), str.size()); },
-            [&](const HarnessValue::Key& key) { luaSL_pushuuidlstring(L, key.v.data(), key.v.size()); },
+            [&](const HarnessValue::Key& key) {
+                // Only LSL can hold a key that isn't a uuid, and keeps the text
+                // it was given. Elsewhere anything a sim function would read
+                // as a uuid is one, and the rest is NULL_KEY.
+                if (LUAU_IS_LSL_VM(L))
+                    luaSL_pushuuidlstring(L, key.v.data(), key.v.size());
+                else if (!luaSL_trypushuuidlstring(L, key.v.data(), key.v.size()))
+                    luaSL_pushuuidstring(L, kNullKey);
+            },
             [&](const HarnessValue::Vector& vec) { lua_pushvector(L, vec.x, vec.y, vec.z); },
             [&](const HarnessValue::Rotation& rot) { luaSL_pushquaternion(L, rot.x, rot.y, rot.z, rot.s); },
             [&](const HarnessValue::List& list) {
@@ -477,7 +485,10 @@ void HarnessScript::raiseActiveEvents(double now)
         }
     }
 
-    // handleTouches() and friends
+    // handleTouches() and friends. Like the queue, they wait for a script
+    // that may yet register the handler.
+    if (!eventHandlersKnown())
+        return;
     for (auto& [event, list] : mDetected)
     {
         if (list.working.empty() || isEventPending(event))
@@ -626,8 +637,9 @@ bool HarnessScript::run(double quanta)
         {
         }
     }
-    // Its own reset doesn't wait for the next visit
-    if (mResetPending && canRun())
+    // Its own reset doesn't wait for the next visit, nor mind a fault picked
+    // up since asking, which it clears
+    if (mResetPending && !mStopped)
         resetNow();
 
     double elapsed = harness.now() - now;
@@ -654,6 +666,16 @@ const SLFunctionSignature& check_signature(lua_State* L, int upvalue)
     return *signature;
 }
 
+// Has the interrupt handler look at the script as soon as the ll call is
+// over, so a sleep, stop or reset the call asked for doesn't wait for the
+// next safepoint. Where the call can't be yielded out of, the handler runs
+// here instead and raises if any of those is pending.
+void interrupt_after_ll_call(lua_State* L)
+{
+    if (!luau_interruptoncalltail(L))
+        luau_callinterrupthandler(L, LUA_INTERRUPT_LLLIB);
+}
+
 // What every ll function is in a script's environment, so scripts with
 // different overrides can share one.
 // Upvalues: compat flag, builtins.txt name, the function a script without an
@@ -665,13 +687,16 @@ int ll_stub(lua_State* L)
     if (script != nullptr && script->harness().pushOverride(*script, signature))
     {
         bool compat = lua_toboolean(L, lua_upvalueindex(1)) != 0;
-        return script->harness().callOverride(L, *script, signature, compat);
+        int nresults = script->harness().callOverride(L, *script, signature, compat);
+        interrupt_after_ll_call(L);
+        return nresults;
     }
 
     const int nargs = lua_gettop(L);
     lua_pushvalue(L, lua_upvalueindex(3));
     lua_insert(L, 1);
     lua_call(L, nargs, LUA_MULTRET);
+    interrupt_after_ll_call(L);
     return lua_gettop(L);
 }
 
@@ -758,6 +783,21 @@ int ll_get_free_memory(lua_State* L)
     return 1;
 }
 
+int ll_set_memory_limit(lua_State* L)
+{
+    int limit = luaL_checkinteger(L, 1);
+    Script* script = Script::fromLuaState(L);
+    luaSL_pushnativeinteger(L, script != nullptr && script->setMemoryLimit(limit) ? 1 : 0);
+    return 1;
+}
+
+int ll_get_memory_limit(lua_State* L)
+{
+    Script* script = Script::fromLuaState(L);
+    luaSL_pushnativeinteger(L, script != nullptr ? script->getMemoryLimit() : 0);
+    return 1;
+}
+
 int script_print(lua_State* L)
 {
     std::string text;
@@ -826,14 +866,11 @@ void Harness::addLog(LogLevel level, const char* source, const char* message)
     entry.time = now();
     entry.source = source;
     entry.message = message;
-
-    std::lock_guard<std::mutex> lock(mLogMutex);
     mLogEntries.push_back(std::move(entry));
 }
 
 std::vector<HarnessLogEntry> Harness::takeLogEntries()
 {
-    std::lock_guard<std::mutex> lock(mLogMutex);
     std::vector<HarnessLogEntry> entries = std::move(mLogEntries);
     mLogEntries.clear();
     return entries;
@@ -869,7 +906,11 @@ void Harness::populateEnvironment(IEnvironment& environment, lua_State* L)
         {"llDie", ll_die},
         {"llGetUsedMemory", ll_get_used_memory},
         {"llGetFreeMemory", ll_get_free_memory},
+        {"llSetMemoryLimit", ll_set_memory_limit},
+        {"llGetMemoryLimit", ll_get_memory_limit},
     };
+    // What the sim keeps out of SLua's `ll`, leaving it to `llcompat`
+    const char* const compat_only[] = {"ResetTime", "GetAndResetTime", "SetTimerEvent", "SetMemoryLimit"};
 
     for (const LLTable& table : tables)
     {
@@ -917,6 +958,15 @@ void Harness::populateEnvironment(IEnvironment& environment, lua_State* L)
 
             lua_pushcclosure(L, ll_stub, short_name, 3);
             lua_rawsetfield(L, -2, short_name);
+        }
+
+        if (!table.compat)
+        {
+            for (const char* name : compat_only)
+            {
+                lua_pushnil(L);
+                lua_rawsetfield(L, -2, name);
+            }
         }
 
         lua_pop(L, 1);
@@ -1152,6 +1202,17 @@ Harness& check_harness(lua_State* L, int idx)
     return *handle->harness;
 }
 
+// Whether a value coerced to a key reads as a uuid, which every key the sim
+// supplies is
+bool is_uuid_key(lua_State* L, const HarnessValue& value)
+{
+    const HarnessValue::Key* key = std::get_if<HarnessValue::Key>(&value.v);
+    if (key == nullptr || !luaSL_trypushuuidlstring(L, key->v.data(), key->v.size()))
+        return false;
+    lua_pop(L, 1);
+    return true;
+}
+
 bool read_detected_record(lua_State* L, int idx, HarnessDetectedRecord& record, std::string& error)
 {
     idx = lua_absindex(L, idx);
@@ -1174,6 +1235,11 @@ bool read_detected_record(lua_State* L, int idx, HarnessDetectedRecord& record, 
         else if (!HarnessValue::read(L, -1, value, error) || !value.coerce(signature->returnType, true, error))
         {
             error = std::string(key) + ": " + error;
+            ok = false;
+        }
+        else if (signature->returnType == Luau::LST_KEY && !is_uuid_key(L, value))
+        {
+            error = std::string(key) + ": not a uuid";
             ok = false;
         }
         if (!ok)
@@ -1561,12 +1627,15 @@ int Harness::script_post(lua_State* L)
     for (int i = 0; i < nargs; ++i)
     {
         LSLIType type = (*params)[i].type;
-        // The sim hands SLua the id of a link_message as a string, since it
-        // is rarely a real uuid
-        if (!script.isLSL() && event == Luau::LSLEvent::LinkMessage && i == 3)
+        // The id of a link_message is whatever a script sent, rarely a real
+        // uuid, so the sim hands it to SLua as a string
+        const bool script_supplied = event == Luau::LSLEvent::LinkMessage && i == 3;
+        if (script_supplied && !script.isLSL())
             type = Luau::LST_STRING;
         if (!HarnessValue::read(L, i + 3, args[i], error) || !args[i].coerce(type, true, error))
             luaL_error(L, "%s argument %d (%s): %s", event_name, i + 1, (*params)[i].name.c_str(), error.c_str());
+        if (type == Luau::LST_KEY && !script_supplied && !is_uuid_key(L, args[i]))
+            luaL_error(L, "%s argument %d (%s): not a uuid", event_name, i + 1, (*params)[i].name.c_str());
     }
     lua_pushboolean(L, script.postEvent(event, std::move(args)));
     return 1;

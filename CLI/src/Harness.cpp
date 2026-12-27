@@ -23,7 +23,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include <atomic>
 #include <memory>
 #include <optional>
 #include <string>
@@ -103,15 +102,13 @@ static void log_to_stderr(LogLevel level, const char* source, const char* messag
 }
 
 // Where the engine's log lines go during a manager run: to the manager, with
-// the events its stepping calls return. Atomic because the watchdog thread
-// logs too.
-static std::atomic<Harness*> log_harness{nullptr};
+// the events its stepping calls return.
+static Harness* log_harness = nullptr;
 
-// The log sink from startup on, so it never changes under the watchdog thread
 static void log_to_harness(LogLevel level, const char* source, const char* message)
 {
-    if (Harness* harness = log_harness.load())
-        harness->addLog(level, source, message);
+    if (log_harness != nullptr)
+        log_harness->addLog(level, source, message);
     else
         log_to_stderr(level, source, message);
 }
@@ -324,14 +321,9 @@ static void displayHelp(const char* argv0)
            "                 steps the scheduler. Exits non-zero if the manager errors.\n"
            "                 Only the manager can require() other files.\n");
     printf("  --quanta=<usecs>: time slice per run window (default 200)\n");
-    printf("  --fire-lead=<usecs>: how early the threaded or signal installer puts the\n"
-           "                 interrupt handler in ahead of the deadline (default: per policy)\n");
     printf("  -O<n>: compile with optimization level n (default 1)\n");
     printf("  --fflags=<list>: comma-separated fast flag settings (name=true/false),\n");
     printf("  --use-lua-clock: Use lua_clock() instead of a specialized quanta timer\n");
-    printf("  --interrupt=<resident|threaded|signal>: keep the interrupt handler resident,\n"
-           "                 have the watchdog thread install it at the deadline, or have a\n"
-           "                 POSIX timer signal install it (Linux only)\n");
 }
 
 int main(int argc, char** argv)
@@ -339,10 +331,8 @@ int main(int argc, char** argv)
     const char* script_path = nullptr;
     const char* manager_path = nullptr;
     double quanta_usec = 200.0;
-    double fire_lead_usec = 0.0;
     bool use_lua_clock = false;
     int optimization_level = 1;
-    InterruptInstallPolicy interrupt_policy = InterruptInstallPolicy::Default;
 
     for (int i = 1; i < argc; ++i)
     {
@@ -360,15 +350,6 @@ int main(int argc, char** argv)
                 return 1;
             }
         }
-        else if (strncmp(argv[i], "--fire-lead=", 12) == 0)
-        {
-            fire_lead_usec = atof(argv[i] + 12);
-            if (fire_lead_usec <= 0.0)
-            {
-                fprintf(stderr, "Error: --fire-lead must be a positive number of usecs.\n");
-                return 1;
-            }
-        }
         else if (strncmp(argv[i], "--manager=", 10) == 0)
         {
             manager_path = argv[i] + 10;
@@ -376,27 +357,6 @@ int main(int argc, char** argv)
         else if (strncmp(argv[i], "--fflags=", 9) == 0)
         {
             setLuauFlags(argv[i] + 9);
-        }
-        else if (strncmp(argv[i], "--interrupt=", 12) == 0)
-        {
-            const char* value = argv[i] + 12;
-            if (strcmp(value, "resident") == 0)
-            {
-                interrupt_policy = InterruptInstallPolicy::Resident;
-            }
-            else if (strcmp(value, "threaded") == 0)
-            {
-                interrupt_policy = InterruptInstallPolicy::Threaded;
-            }
-            else if (strcmp(value, "signal") == 0)
-            {
-                interrupt_policy = InterruptInstallPolicy::Signal;
-            }
-            else
-            {
-                fprintf(stderr, "Error: invalid --interrupt value.\n");
-                return 1;
-            }
         }
         else if (strcmp(argv[i], "--use-lua-clock") == 0)
         {
@@ -443,8 +403,6 @@ int main(int argc, char** argv)
 
     HarnessOptions options;
     options.callbacks.clockProvider = script_clock;
-    options.callbacks.interruptInstallPolicy = interrupt_policy;
-    options.callbacks.interruptFireLead = fire_lead_usec * 1e-6;
     if (use_lua_clock)
     {
         // Leaving this null uses a platform-optimized quanta clock provider

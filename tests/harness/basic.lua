@@ -473,4 +473,75 @@ assert(exiter:post("state_exit"))
 settle()
 expect(exiter, { "exit:default" })
 
+-- Detected events sent before an SLua script's main function has run wait
+-- for it, as other events do
+local early = sim:spawn(SCRIPTS .. "echo.lua", { name = "early" })
+assert(early:post("touch_start", { { Name = "Eve", Key = KEY } }))
+settle()
+expect(early, { "touches:1", "touch:Eve:0:uuid" })
+early:remove()
+
+-- A script that resets itself from an override is reset, even if the call
+-- goes on to fail
+local resetter = sim:spawn(SCRIPTS .. "caller.lua", {
+    name = "resetter",
+    overrides = {
+        GetOwner = function(script)
+            script:reset()
+            error("reset on the way out")
+        end,
+    },
+})
+settle()
+local faults_before_reset = #faults
+assert(resetter:post("link_message", 0, 2, "", KEY))
+settle()
+assert(#faults == faults_before_reset, "a script that reset itself was left faulted")
+assert(resetter.status == "idle", `a script that reset itself ended up {resetter.status}`)
+expect(resetter, {})
+resetter:remove()
+
+-- A key that isn't a uuid reaches an override as NULL_KEY, which is what the
+-- sim's functions make of one
+local bad_id
+local badkey = sim:spawn(SCRIPTS .. "listtypes.lsl", {
+    name = "badkey",
+    overrides = {
+        GetObjectDetails = function(script, id, params)
+            bad_id = `{typeof(id)}:{id}`
+            return {}
+        end,
+    },
+})
+settle()
+assert(badkey:post("link_message", 0, 1, "", "not-a-key"))
+settle()
+assert(bad_id == "uuid:00000000-0000-0000-0000-000000000000", `the manager got {bad_id}`)
+badkey:remove()
+
+-- The keys the sim supplies are always uuids, so nothing else is taken for one
+assert(not pcall(echo.post, echo, "touch_start", { { Key = "not-a-key" } }), "a detected key that isn't a uuid was taken")
+assert(not pcall(echo.post, echo, "money", "not-a-key", 5), "an event key that isn't a uuid was taken")
+-- A string that reads as a uuid is one, in any case
+local upper = sim:spawn(SCRIPTS .. "echo.lua", { name = "upper" })
+settle()
+assert(upper:post("touch_start", { { Name = "Bob", Key = string.upper(KEY) } }))
+settle()
+expect(upper, { "touches:1", "touch:Bob:0:uuid" })
+upper:remove()
+
+-- SetMemoryLimit is llcompat's alone in SLua, and a reset undoes it
+local memlimit = sim:spawn(SCRIPTS .. "memlimit.lua", { name = "memlimit" })
+settle()
+local limits = { "ll:true", "default:131072", "shrink:1:100000:true", "low:0", "high:0", "limit:100000" }
+assert(memlimit:post("link_message", 0, 0, "", KEY))
+settle()
+expect(memlimit, limits)
+memlimit:reset()
+settle()
+assert(memlimit:post("link_message", 0, 0, "", KEY))
+settle()
+expect(memlimit, limits)
+memlimit:remove()
+
 print("harness manager tests passed")

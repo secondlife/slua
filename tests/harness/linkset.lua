@@ -105,7 +105,8 @@ local function sibling(caller, name)
 end
 
 local function set_script_state(caller, name, running)
-    sibling(caller, name):set_running(running ~= 0)
+    -- An integer from LSL, a boolean from SLua
+    sibling(caller, name):set_running(running ~= 0 and running ~= false)
 end
 
 local function get_script_state(caller, name)

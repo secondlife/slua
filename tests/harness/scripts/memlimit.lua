@@ -1,0 +1,8 @@
+LLEvents:on("link_message", function(sender, num, str, id)
+    print(`ll:{ll.SetMemoryLimit == nil}`)
+    print(`default:{ll.GetMemoryLimit()}`)
+    print(`shrink:{llcompat.SetMemoryLimit(100000)}:{ll.GetMemoryLimit()}:{ll.GetFreeMemory() < 100000}`)
+    print(`low:{llcompat.SetMemoryLimit(1)}`)
+    print(`high:{llcompat.SetMemoryLimit(200000)}`)
+    print(`limit:{ll.GetMemoryLimit()}`)
+end)

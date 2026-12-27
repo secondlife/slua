@@ -90,6 +90,9 @@ typedef struct lua_LLTimers {
 
 LUA_API int luaSL_pushuuidlstring(lua_State *L, const char *str, size_t len);
 LUA_API int luaSL_pushuuidstring(lua_State *L, const char *str);
+// Reads a string as leniently as touuid() does: any case, the 35-character
+// format, and "" for NULL_KEY. Pushes nothing and returns 0 if it isn't a UUID.
+LUA_API int luaSL_trypushuuidlstring(lua_State *L, const char *str, size_t len);
 LUA_API int luaSL_pushuuidbytes(lua_State *L, const uint8_t *bytes);
 LUA_API int luaSL_pushquaternion(lua_State *L, double x, double y, double z, double s);
 LUA_API int luaSL_pushdetectedevent(lua_State *L, int index, bool valid, bool can_change_damage);

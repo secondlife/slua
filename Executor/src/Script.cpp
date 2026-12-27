@@ -933,15 +933,7 @@ void Script::interruptHandler(lua_State* L, int gc)
     // instead of burning the clock still comes up for preemption and punishment.
     double elapsed = execute->mQuantaClockProvider() - execute->mWindowStart + execute->getAllocationCharge();
     if (elapsed > execute->mQuanta)
-    {
         execute->tryYield(L, elapsed);
-    }
-    else
-    {
-        // Installed early (fire lead, or a withdrawn force-yield). Uninstalls
-        // only if the deadline will bring us back.
-        execute->mInterruptInstaller->uninstallIfPending();
-    }
 }
 
 // static
@@ -1055,11 +1047,8 @@ void Script::tryYield(lua_State* L, double elapsed, bool mandatory)
     // Some quantas are extremely small, so don't punish if they were overrun due to blocking code.
     // Use a higher threshold for punishment in those cases.
     double punish_quanta = std::max(mQuanta, 0.001);
-    // The script ran unbounded through the overrun, but that's the watchdog's
-    // lateness, not the script's. Preemption still sees it in `elapsed`.
-    double overrun = mInterruptInstaller->getInstallOverrun();
     // Discount time spent on work outside the script's control
-    double charged = std::max(elapsed - mExcludedTime - overrun, 0.0);
+    double charged = std::max(elapsed - mExcludedTime, 0.0);
 
     if (interrupt_status == YieldableStatus::OK)
     {
