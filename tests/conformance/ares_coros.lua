@@ -312,5 +312,21 @@ do
     assert(#log == 2 and log[1] == "yielded:cancelled:nil:nil" and log[2] == "last:cancelled:nil:nil")
 end
 
+-- A coroutine suspended deep in recursion stays resumable after a round trip
+do
+    local function recurse(depth)
+        if depth == 0 then
+            coroutine.yield()
+            return 0
+        end
+        return 1 + recurse(depth - 1)
+    end
+    local co = coroutine.create(recurse)
+    assert(coroutine.resume(co, 4000))
+    local new_co = ares.unpersist(uperms, ares.persist(perms, co))
+    local ok, depth = coroutine.resume(new_co)
+    assert(ok and depth == 4000)
+end
+
 print('OK')
 return 'OK'

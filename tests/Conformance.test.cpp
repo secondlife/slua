@@ -3,6 +3,7 @@
 #include "Luau/Type.h"
 #include "lua.h"
 #include "lualib.h"
+#include "ares.h"
 #include "luacode.h"
 #include "luacodegen.h"
 #include "luajitinliner.h"
@@ -1637,6 +1638,56 @@ TEST_CASE("Ares forkserver padded")
     // Every record (header, objects, call frames) carries bytes this
     // reader doesn't know; the script still resumes and finishes
     runForkserverRoundTrips(7);
+}
+
+TEST_CASE("Ares keeps a yielded thread's top")
+{
+    // What the host sees pending on a yielded thread survives a round trip
+    std::string source;
+    int pending = 0;
+
+    SUBCASE("nothing yielded")
+    {
+        source = "local a, b, c = 1, 2, 3 local got = coroutine.yield() return got, a + b + c";
+        pending = 0;
+    }
+
+    SUBCASE("yielded values not yet popped")
+    {
+        source = "local a, b, c = 1, 2, 3 local got = coroutine.yield(10, 20) return got, a + b + c";
+        pending = 2;
+    }
+
+    StateRef globalState(luaL_newstate(), lua_close);
+    lua_State* L = globalState.get();
+    luaL_openlibs(L);
+
+    size_t bytecode_size = 0;
+    char* bytecode = luau_compile(source.data(), source.size(), nullptr, &bytecode_size);
+
+    // perms
+    lua_newtable(L);
+    // uperms
+    lua_newtable(L);
+    lua_State* co = lua_newthread(L);
+    int load_result = luau_load(co, "=yielded", bytecode, bytecode_size, 0);
+    free(bytecode);
+    REQUIRE(load_result == 0);
+
+    REQUIRE(lua_resume(co, nullptr, 0) == LUA_YIELD);
+    REQUIRE(lua_gettop(co) == pending);
+
+    int persisted = eris_persist(L, 1, 3);
+    REQUIRE_MESSAGE(persisted == 0, lua_tostring(L, -1));
+    int unpersisted = eris_unpersist(L, 2, -1);
+    REQUIRE_MESSAGE(unpersisted == 0, lua_tostring(L, -1));
+
+    lua_State* loaded = lua_tothread(L, -1);
+    REQUIRE(loaded);
+    CHECK(lua_status(loaded) == LUA_YIELD);
+    REQUIRE(lua_gettop(loaded) == pending);
+    for (int i = 1; i <= pending; ++i)
+        CHECK(lua_tonumber(loaded, i) == 10.0 * i);
 }
 
 TEST_CASE("Ares truncated")

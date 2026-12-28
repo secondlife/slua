@@ -419,6 +419,8 @@ static const lua_Number kHeaderNumber = (lua_Number)-1.234567890;
 enum AresFeature : uint8_t {
   /* A thread's pending coroutine.finally() callbacks */
   ARES_FEATURE_THREAD_FINALIZERS = 0,
+  /* A thread's base, when it isn't what default_thread_base() gives */
+  ARES_FEATURE_THREAD_BASE = 1,
 
   /* Test-only, never required, so they sit past the ids the required mask
    * can name. UTAG_ARES_TEST's, see p_userdata: */
@@ -433,7 +435,9 @@ enum AresFeature : uint8_t {
 
 /* The features this build implements: the most a reader can be asked to
  * require. */
-static const uint64_t kAresFeaturesSupported = ARES_FEATURE_BIT(ARES_FEATURE_THREAD_FINALIZERS);
+static const uint64_t kAresFeaturesSupported =
+    ARES_FEATURE_BIT(ARES_FEATURE_THREAD_FINALIZERS) |
+    ARES_FEATURE_BIT(ARES_FEATURE_THREAD_BASE);
 
 /* Records that carry a length prefix: the VM-shaped ones whose layout tracks
  * the VM. Strings and buffers are self-delimiting, scalars never grow. Class
@@ -2874,6 +2878,13 @@ u_closure(Info *info) {                                                /* ... */
 
 /** ======================================================================== */
 
+/* Where a thread's base sits unless it yielded values nobody has popped yet:
+ * lua_yield() leaves it at top - nresults, everything else at the frame's. */
+static StkId
+default_thread_base(lua_State *thread) {
+  return thread->status == LUA_YIELD ? thread->top : thread->ci->base;
+}
+
 CLANG_NOOPT static void GCC_NOOPT
 p_thread(Info *info) {                                          /* ... thread */
   eris_checkstack(info->L, 3);
@@ -3090,6 +3101,12 @@ p_thread(Info *info) {                                          /* ... thread */
     persist(info);
     lua_pop(info->L, 1);                                        /* ... thread */
     poppath(info);
+  }
+
+  // Required: a reader that skipped it would misframe the pending values.
+  if (thread->base != default_thread_base(thread)) {
+    BlockWriter blk(info, ARES_FEATURE_THREAD_BASE, BLOCK_REQUIRED);
+    WRITE_VALUE(eris_savestackidx(thread, thread->base), ares_size_t);
   }
   eris_assert(lua_type(info->L, -1) == LUA_TTHREAD);
 }
@@ -3382,6 +3399,8 @@ u_thread(Info *info) {                                                 /* ... */
   poppath(info);
   UNLOCK(thread);
 
+  thread->base = default_thread_base(thread);
+
   /* Get from context: only zero for dead threads, otherwise one. */
   thread->nCcalls = thread->status != LUA_OK || lua_gettop(thread) != 0;
 
@@ -3469,6 +3488,9 @@ u_thread(Info *info) {                                                 /* ... */
         luaC_objbarrier(info->L, thread, thread->finalizers);
         lua_pop(info->L, 1);                                    /* ... thread */
         poppath(info);
+        break;
+      case ARES_FEATURE_THREAD_BASE:
+        u_stackidx(info, thread, &thread->base, thread->top);
         break;
     }
   }
