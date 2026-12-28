@@ -484,6 +484,8 @@ static inline bool ares_type_is_tvalue(AresType type) {
 #define LUTAG_ARES_BOXED_NIL (LUTAG_ARES_START)
 #define LUTAG_ARES_UPREF (LUTAG_ARES_START + 1)
 #define LUTAG_ARES_PROTO (LUTAG_ARES_START + 2)
+// An `UpVal*` left in an upval table's UVTOCL slot by u_thread
+#define LUTAG_ARES_OPEN_UPVAL (LUTAG_ARES_START + 3)
 
 /* }======================================================================== */
 
@@ -2781,6 +2783,12 @@ u_closure(Info *info) {                                                /* ... */
         lua_rawseti(info->L, -2, UVTONU);                      /* ... lcl tbl */
         setupvalue(info->L, upval_cont, luaF_newupval(info->L));
       }
+      else if (UpVal *open_uv = (UpVal*)lua_tolightuserdatatagged(info->L, -1, LUTAG_ARES_OPEN_UPVAL)) {
+                                                           /* ... lcl tbl ouv */
+        // The owning thread was unpersisted first, share its open upval.
+        lua_pop(info->L, 1);                                   /* ... lcl tbl */
+        setupvalue(info->L, upval_cont, open_uv);
+      }
       else {                                              /* ... lcl tbl olcl */
         // This upval was already referenced in another closure, pull it off.
         Closure *ocl;
@@ -3442,6 +3450,9 @@ u_thread(Info *info) {                                                 /* ... */
 
     /* Store open upvalue in table for future references. */
     LOCK(thread);
+    lua_pushlightuserdatatagged(info->L, nuv, LUTAG_ARES_OPEN_UPVAL);
+                                                        /* ... thread tbl ouv */
+    lua_rawseti(info->L, -2, UVTOCL);                       /* ... thread tbl */
     lua_pop(info->L, 1);                                        /* ... thread */
     poppath(info);
     UNLOCK(thread);

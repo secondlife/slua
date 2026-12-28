@@ -104,5 +104,25 @@ GenerateObjects()
 
 ares.unpersist({glob=getfenv()}, ares.persist({[getfenv()]="glob"}, uvcycle))
 
+-- An open upvalue stays shared when its thread is unpersisted before a closure over it
+do
+    local co = coroutine.create(function()
+        local n = 0
+        coroutine.yield(function() n += 1 end)
+        -- Yielding a value again reuses the register that held the closure.
+        -- This ensures that the closure won't be reachable through the thread's
+        -- stack, and the closure will only be reached _after_ the thread is fully
+        -- serialized.
+        coroutine.yield(n)
+        return n
+    end)
+    local _, inc = coroutine.resume(co)
+    coroutine.resume(co)
+    local new_co, new_inc = table.unpack(ares.unpersist(uperms, ares.persist(perms, {co, inc})))
+    new_inc()
+    local _, n = coroutine.resume(new_co)
+    assert(n == 1)
+end
+
 print('OK')
 return 'OK'
