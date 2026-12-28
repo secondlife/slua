@@ -85,39 +85,6 @@ using QuantaClock = double (*)();
 
 QuantaClock resolveDefaultQuantaClock();
 
-using InterruptCallback = void (*)(lua_State* L, int gc);
-
-// Owns `cb.interrupt` for a run window and decides when it's installed.
-// The handler checks the clock itself, so the contract is a latest install
-// time, not an exact one. One per provisioner, one open window at a time.
-class InterruptInstaller
-{
-public:
-    explicit InterruptInstaller(InterruptCallback handler)
-        : mHandler(handler)
-    {
-    }
-
-    virtual ~InterruptInstaller();
-
-    // Install `cb.interrupt` no later than `seconds` from now. Installing it
-    // earlier is allowed.
-    virtual void installWithin(lua_Callbacks* target, double seconds) = 0;
-
-    // For things that need the script to yield immediately (sleep, force-yield).
-    // Harmless if it's already installed.
-    virtual void installNow() = 0;
-
-    // Forget the deadline. Nothing touches `target` after this returns.
-    virtual void cancel() = 0;
-
-protected:
-    InterruptCallback mHandler = nullptr;
-};
-
-// The handler stays resident and checks the clock at every safepoint
-std::unique_ptr<InterruptInstaller> createInterruptInstaller(InterruptCallback handler);
-
 // Give the embedder a chance to plop their own things into the environment before it's
 // fully set up. This is called before GC fixing / ares perms registration.
 using PopulateEnvironmentCallback = void (*)(IEnvironment& environment, lua_State* L);
@@ -377,9 +344,6 @@ public:
 
     virtual const HostCallbacks& getCallbacks() const = 0;
 
-    // Engine-internal, for Script. Null until the first environment exists.
-    virtual InterruptInstaller* getInterruptInstaller() const = 0;
-
     virtual std::shared_ptr<IEnvironment> createEnvironment(bool is_lsl, uint32_t api_version) = 0;
     virtual std::shared_ptr<IImage> buildImage(std::shared_ptr<IEnvironment> environment, const ImageConfig& config) = 0;
     virtual std::shared_ptr<Script> instantiateScript(const std::shared_ptr<IImage>& image, const ScriptConfig& config) = 0;
@@ -405,19 +369,10 @@ public:
 
     const HostCallbacks& getCallbacks() const override { return mCallbacks; }
 
-    InterruptInstaller* getInterruptInstaller() const override { return mInterruptInstaller.get(); }
-
     std::shared_ptr<IEnvironment> createEnvironment(bool is_lsl, uint32_t api_version) override
     {
         std::shared_ptr<Environment> environment = makeEnvironment(is_lsl, api_version);
         environment->build<S>();
-
-        if (mInterruptInstaller == nullptr)
-        {
-            InterruptCallback handler = lua_callbacks(environment->getBaseState())->interrupt;
-            mInterruptInstaller = createInterruptInstaller(handler);
-        }
-
         return environment;
     }
 
@@ -487,7 +442,6 @@ protected:
 
 private:
     HostCallbacks mCallbacks;
-    std::unique_ptr<InterruptInstaller> mInterruptInstaller;
 };
 
 } // namespace Executor

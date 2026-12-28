@@ -400,6 +400,11 @@ int main(int argc, char** argv)
     Luau::setRequiredSLuaFlags();
     luauSL_init_global_builtins(nullptr);
     Luau::Executor::logCallback() = log_to_harness;
+    // Says which assert it was before the trap takes the process down
+    Luau::assertHandler() = [](const char* expression, const char* file, int line, const char* function) -> int {
+        fprintf(stderr, "ASSERTION FAILED: %s, %s:%d (%s)\n", expression, file, line, function);
+        return 1;
+    };
 
     HarnessOptions options;
     options.callbacks.clockProvider = script_clock;

@@ -269,7 +269,7 @@ private:
 
     // Visits every script once, in spawn order. True if any of them ran.
     bool runStep();
-    // Runss for `seconds`, sleeping to the next due time whenever a step
+    // Runs for `seconds`, sleeping to the next due time whenever a step
     // ran nothing, and stopping early once idle if `until_idle`. True if idle.
     bool runTimed(double seconds, bool until_idle);
     // Raises in `L` when called from an override, which runs with a script's

@@ -1,8 +1,5 @@
-// The installer that plops in the interrupt handler, and
-// the low-overhead timestamp-counter clock it reads (largely a formalization
-// of the `LLRDTSCTimer` pattern in viewer and server).
-#include <memory>
-
+// The low-overhead timestamp-counter clock the interrupt handler reads
+// (largely a formalization of the `LLRDTSCTimer` pattern in viewer and server).
 #include "Luau/Executor.h"
 
 #include "Luau/Common.h"
@@ -100,43 +97,6 @@ QuantaClock resolveDefaultQuantaClock()
     // If we don't have anything better, just use whatever `lua_clock()` uses for the platform.
     return lua_clock;
 #endif
-}
-
-InterruptInstaller::~InterruptInstaller() = default;
-
-namespace
-{
-
-/// Stays resident on `cb->interrupt`, triggering the interrupt callback
-/// wherever it is possible.
-class ResidentInterruptInstaller final : public InterruptInstaller
-{
-public:
-    using InterruptInstaller::InterruptInstaller;
-
-    void installWithin(lua_Callbacks* target, double /* seconds */) override
-    {
-        mTarget = target;
-        installNow();
-    }
-
-    void installNow() override
-    {
-        LUAU_ASSERT(mTarget != nullptr);
-        mTarget->interrupt = mHandler;
-    }
-
-    void cancel() override {}
-
-private:
-    lua_Callbacks* mTarget = nullptr;
-};
-
-} // namespace
-
-std::unique_ptr<InterruptInstaller> createInterruptInstaller(InterruptCallback handler)
-{
-    return std::make_unique<ResidentInterruptInstaller>(handler);
 }
 
 } // namespace Executor

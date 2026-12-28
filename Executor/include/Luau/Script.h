@@ -79,6 +79,7 @@ public:
 
     IProvisioner& getProvisioner() const { return mImage->getProvisioner(); }
     IImage& getImage() const { return *mImage; }
+    const std::shared_ptr<IImage>& shareImage() const { return mImage; }
     IEnvironment& getEnvironment() const { return mImage->getEnvironment(); }
     bool isLSL() const { return mIsLSL; }
     uint32_t getAPIVersion() const { return mAPIVersion; }
@@ -279,10 +280,6 @@ private:
     // Monotonic stopwatch used for quanta-elapsed measurement, seeded from the
     // provisioner's.
     QuantaClock mQuantaClockProvider = nullptr;
-    // Puts the interrupt handler on mCallbacks by each run window's deadline
-    InterruptInstaller* mInterruptInstaller = nullptr;
-    // The environment VM's, which outlives us
-    lua_Callbacks* mCallbacks = nullptr;
 
     // When did we start running
     double mWindowStart = 0.0;

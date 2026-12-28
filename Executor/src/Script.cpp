@@ -133,10 +133,6 @@ Script::Script(const std::shared_ptr<IImage>& image, const ScriptConfig& config)
     eventHandlerRegistrationCb = callbacks.eventHandlerRegistrationCb;
     changeStateCb = Script::changeStateCallback;
     mQuantaClockProvider = callbacks.quantaClockProvider;
-
-    mInterruptInstaller = image->getProvisioner().getInterruptInstaller();
-    LUAU_ASSERT(mInterruptInstaller != nullptr);
-    mCallbacks = lua_callbacks(image->getEnvironment().getBaseState());
 }
 
 Script::~Script()
@@ -294,8 +290,6 @@ void Script::beginRunWindow(double quanta)
     global_State* global = mImage->getEnvironment().getBaseState()->global;
     mSavedGCThreshold = global->GCthreshold;
     global->GCthreshold = SIZE_MAX;
-
-    mInterruptInstaller->installWithin(mCallbacks, quanta);
 }
 
 void Script::endRunWindow()
@@ -304,10 +298,8 @@ void Script::endRunWindow()
     mRunWindowOpen = false;
     mForceYield = false;
 
-    mInterruptInstaller->cancel();
-    // A fired handler would otherwise linger through the catch-up below
-    mCallbacks->interrupt = nullptr;
-
+    // The interrupt handler sees the catch-up below too, and ignores it:
+    // nothing is in execution, and the base state is no script's.
     lua_State* base = mImage->getEnvironment().getBaseState();
     global_State* global = base->global;
     LUAU_ASSERT(global->GCthreshold == SIZE_MAX);
@@ -320,15 +312,11 @@ void Script::endRunWindow()
 void Script::setSleep(float sleep)
 {
     mSleep = sleep;
-    if (sleep > 0.0f && mRunWindowOpen)
-        mInterruptInstaller->installNow();
 }
 
 void Script::setForceYield(bool force)
 {
     mForceYield = force;
-    if (force && mRunWindowOpen)
-        mInterruptInstaller->installNow();
 }
 
 RunResult Script::callEventHandler(int event_index, PushArgsFn pushArgs, void* push_args_ctx)
@@ -913,6 +901,10 @@ void Script::interruptHandler(lua_State* L, int gc)
 
     // If it's not a Script object or we're not executing a handler state, we don't really care.
     if (!execute || !execute->mInExecution || execute->mHandlerState == nullptr)
+        return;
+
+    // Only a run window has a quanta to be held to
+    if (!execute->mRunWindowOpen)
         return;
 
     // GC is parked for the whole window, this can't be ours
