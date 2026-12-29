@@ -328,5 +328,12 @@ do
     assert(ok and depth == 4000)
 end
 
+-- A coroutine.wrap() function keeps its name across a round trip
+do
+    local wrapped = coroutine.wrap(function() end)
+    local new_wrapped = ares.unpersist(uperms, ares.persist(perms, wrapped))
+    assert(debug.info(new_wrapped, "n") == debug.info(wrapped, "n"))
+end
+
 print('OK')
 return 'OK'

@@ -22,4 +22,22 @@ end)
 -- the code path that handles C closures with upvalues in CallInfo
 assert(wrapped() == "I still worked")
 
+-- An open upvalue shared by a suspended coroutine and a closure living outside
+-- it, where serializing reaches the coroutine first
+local co = coroutine.create(function()
+    local n = 0
+    coroutine.yield(function() n += 1 end)
+    -- Yielding a value again reuses the register that held the closure
+    coroutine.yield(n)
+    return n
+end)
+local _, inc = coroutine.resume(co)
+coroutine.resume(co)
+
+coroutine.yield()
+
+inc()
+local _, n = coroutine.resume(co)
+assert(n == 1)
+
 return 'OK'

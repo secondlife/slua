@@ -25,8 +25,10 @@
 #include "doctest.h"
 #include "ScopedFlags.h"
 #include "BufferCage.h"
+#include "UserGraphDump.h"
 #include "ConformanceIrHooks.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdlib>
 #include <fstream>
@@ -1514,6 +1516,29 @@ static std::string getConformanceTestSource(const std::string &name) {
     return source;
 }
 
+// The first line two dumpUserGraph() results disagree on, empty when they match
+static std::string firstGraphDifference(const std::string& before, const std::string& after)
+{
+    size_t before_pos = 0;
+    size_t after_pos = 0;
+    for (int line = 1; before_pos < before.size() || after_pos < after.size(); ++line)
+    {
+        // One dump may run out of lines before the other
+        before_pos = std::min(before_pos, before.size());
+        after_pos = std::min(after_pos, after.size());
+        size_t before_end = std::min(before.find('\n', before_pos), before.size());
+        size_t after_end = std::min(after.find('\n', after_pos), after.size());
+        std::string before_line = before.substr(before_pos, before_end - before_pos);
+        std::string after_line = after.substr(after_pos, after_end - after_pos);
+        if (before_line != after_line)
+            return "line " + std::to_string(line) + "\n  before: " + before_line + "\n  after:  " + after_line;
+
+        before_pos = before_end + 1;
+        after_pos = after_end + 1;
+    }
+    return "";
+}
+
 // Runs ares_multirun.lua through the forkserver 4 times, serializing at every
 // yield and resuming from the serialized form. With `padding` set the writer
 // ends every record with blocks no reader knows. `on_serialized`, if given,
@@ -1561,12 +1586,16 @@ static void runForkserverRoundTrips(unsigned padding, void (*on_serialized)(lua_
     if (padding)
         setAresTestPadding(GL, padding);
 
-    // Spawn a new thread to load our script into
+    // Spawn a new thread to load our script into. A user memcat everywhere but
+    // the bytecode, as a real script has, so the memory walk reports its objects.
+    lua_setmemcat(GL, LUA_FIRST_USER_MEMCAT);
     lua_State* L = lua_newthread(GL);
+    lua_setmemcat(GL, 0);
     luaL_sandboxthread(L);
 
     size_t bytecodeSize = 0;
     char* bytecode = luau_compile(source.data(), source.size(), nullptr, &bytecodeSize);
+    lua_setmemcat(L, 0);
     int result = luau_load(L, "=forkserver", bytecode, bytecodeSize, 0);
     free(bytecode);
 
@@ -1577,6 +1606,7 @@ static void runForkserverRoundTrips(unsigned padding, void (*on_serialized)(lua_
         Luau::CodeGen::compile(L, -1, Luau::CodeGen::CodeGen_ColdFunctions);
     }
 
+    lua_setmemcat(L, LUA_FIRST_USER_MEMCAT);
     lua_State *Lforker = eris_make_forkserver(L);
     // Don't need the original thread on the main stack anymore
     lua_remove(GL, -2);
@@ -1585,12 +1615,16 @@ static void runForkserverRoundTrips(unsigned padding, void (*on_serialized)(lua_
     for (int i = 0; i < 4; ++i)
     {
         int old_top = lua_gettop(Lforker);
-        lua_State *Lchild = eris_fork_thread(Lforker, true, 2);
+        lua_State *Lchild = eris_fork_thread(Lforker, true, LUA_FIRST_USER_MEMCAT);
         CHECK_EQ(lua_gettop(Lforker), old_top);
 
         int status = lua_resume(Lchild, nullptr, 0);
         while (status == LUA_BREAK || status == LUA_YIELD)
         {
+            std::string graph_before = dumpUserGraph(Lchild);
+            // More than the root, or the comparison below proves nothing
+            REQUIRE(graph_before.find("\n#1 ") != std::string::npos);
+
             // serialized string is now on the Lforker stack
             eris_serialize_thread(Lforker, Lchild);
 
@@ -1610,10 +1644,14 @@ static void runForkserverRoundTrips(unsigned padding, void (*on_serialized)(lua_
 
             // spawn a new thread from the serialized version still on the stack
             old_top = lua_gettop(Lforker);
-            Lchild = eris_fork_thread(Lforker, false, 2);
+            Lchild = eris_fork_thread(Lforker, false, LUA_FIRST_USER_MEMCAT);
             // Should have gotten rid of the serialized string and moved the child to GL
             CHECK_EQ(lua_gettop(Lforker), old_top - 1);
             REQUIRE_NE(Lchild, nullptr);
+
+            // The round trip changed nothing about what the script can reach
+            std::string graph_difference = firstGraphDifference(graph_before, dumpUserGraph(Lchild));
+            CHECK_MESSAGE(graph_difference.empty(), graph_difference);
 
             status = lua_resume(Lchild, nullptr, 0);
         }

@@ -257,7 +257,7 @@ static int cowrap(lua_State* L)
 {
     cocreate(L);
 
-    lua_pushcclosurek(L, auxwrapy, "<wrapped>", 1, auxwrapcont);
+    lua_pushcclosurek(L, auxwrapy, "auxwrapy", 1, auxwrapcont);
     return 1;
 }
 

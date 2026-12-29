@@ -706,6 +706,8 @@ if(TARGET Luau.Conformance)
         tests/SLExecutorFixture.h
         tests/SLExecutor.test.cpp
         tests/SLGoldenFixtures.test.cpp
+        tests/UserGraphDump.h
+        tests/UserGraphDump.cpp
         tests/LSL.test.cpp
         tests/main.cpp)
 endif()
