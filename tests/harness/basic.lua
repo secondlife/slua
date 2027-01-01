@@ -544,4 +544,31 @@ settle()
 expect(memlimit, limits)
 memlimit:remove()
 
+local chatty = sim:spawn(SCRIPTS .. "chatty.lua", { name = "chatty" })
+settle()
+local function chat(num)
+    assert(chatty:post("link_message", 0, num, "", KEY))
+    settle()
+    return take(chatty)
+end
+
+-- A NaN sleep is no sleep at all, and leaves the next one working
+assert(chatty:post("link_message", 0, 1, "", KEY))
+assert(chatty:post("link_message", 0, 1, "", KEY))
+settle()
+local napped = expect(chatty, { "nan", "nan" })
+assert(napped[2].time - napped[1].time >= 0.15, "a NaN sleep broke the sleep after it")
+
+-- print() joins as the sim's does: no tab after nothing, each argument cut at its NUL
+assert(chatty:post("link_message", 0, 2, "", KEY))
+settle()
+expect(chatty, { "a", "a\tc" })
+
+-- Output is cut to 1024 bytes, never inside a character
+local said = chat(3)
+assert(#said == 2)
+assert(said[1].text == string.rep("x", 1023), `a split character left {#said[1].text} bytes`)
+assert(said[2].text == string.rep("x", 1024), `a long line left {#said[2].text} bytes`)
+chatty:remove()
+
 print("harness manager tests passed")

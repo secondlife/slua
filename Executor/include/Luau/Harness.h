@@ -28,9 +28,13 @@ namespace Executor
 // The only thing that crosses between the host's VM and a script VM
 struct HarnessValue
 {
+    // Shared so a list holds one copy of a string it has many times over,
+    // and never null
+    using Text = std::shared_ptr<const std::string>;
+
     struct Key
     {
-        std::string v;
+        Text v;
     };
 
     struct Vector
@@ -45,7 +49,7 @@ struct HarnessValue
 
     using List = std::vector<HarnessValue>;
 
-    std::variant<std::monostate, bool, int32_t, double, std::string, Key, Vector, Rotation, List> v;
+    std::variant<std::monostate, bool, int32_t, double, Text, Key, Vector, Rotation, List> v;
 
     const char* typeName() const;
 

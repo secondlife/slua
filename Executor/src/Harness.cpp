@@ -28,6 +28,10 @@ namespace
 // Same limits as the sim (MAX_EVENTS_IN_QUEUE, LSLL_MAX_DETECTS)
 constexpr size_t kMaxQueuedEvents = 64;
 constexpr size_t kMaxDetected = 8;
+// Same as the sim's lsl_print() (MAX_PRINT_LEN)
+constexpr size_t kMaxPrintLen = 10000;
+// Same as the sim's llOwnerSay() (MAX_SCRIPT_CHAT_LENGTH)
+constexpr size_t kMaxChatLen = 1024;
 // Below this there is no point opening a window (indra's F_APPROXIMATELY_ZERO)
 constexpr double kMinQuanta = 1e-5;
 
@@ -64,7 +68,7 @@ const char* HarnessValue::typeName() const
             [](bool) { return "boolean"; },
             [](int32_t) { return "integer"; },
             [](double) { return "number"; },
-            [](const std::string&) { return "string"; },
+            [](const HarnessValue::Text&) { return "string"; },
             [](const HarnessValue::Key&) { return "key"; },
             [](const HarnessValue::Vector&) { return "vector"; },
             [](const HarnessValue::Rotation&) { return "rotation"; },
@@ -95,7 +99,7 @@ bool HarnessValue::read(lua_State* L, int idx, HarnessValue& out, std::string& e
     {
         size_t len = 0;
         const char* str = lua_tolstring(L, idx, &len);
-        out.v = std::string(str, len);
+        out.v = std::make_shared<const std::string>(str, len);
         return true;
     }
     case LUA_TVECTOR:
@@ -118,7 +122,7 @@ bool HarnessValue::read(lua_State* L, int idx, HarnessValue& out, std::string& e
             // The stored form may be compressed, the string form never is
             size_t len = 0;
             const char* str = luaL_tolstring(L, idx, &len);
-            out.v = HarnessValue::Key{std::string(str, len)};
+            out.v = HarnessValue::Key{std::make_shared<const std::string>(str, len)};
             lua_pop(L, 1);
             return true;
         }
@@ -132,10 +136,25 @@ bool HarnessValue::read(lua_State* L, int idx, HarnessValue& out, std::string& e
             return false;
         }
         HarnessValue::List list(lua_objlen(L, idx));
+        // Strings are interned, and the table keeps these ones alive
+        std::unordered_map<const char*, HarnessValue::Text> seen;
         for (size_t i = 0; i < list.size(); ++i)
         {
             lua_rawgeti(L, idx, (int)i + 1);
-            bool ok = read(L, -1, list[i], error, true);
+            bool ok = true;
+            if (lua_type(L, -1) == LUA_TSTRING)
+            {
+                size_t len = 0;
+                const char* str = lua_tolstring(L, -1, &len);
+                HarnessValue::Text& text = seen[str];
+                if (text == nullptr)
+                    text = std::make_shared<const std::string>(str, len);
+                list[i].v = text;
+            }
+            else
+            {
+                ok = read(L, -1, list[i], error, true);
+            }
             lua_pop(L, 1);
             if (!ok)
                 return false;
@@ -160,14 +179,14 @@ void HarnessValue::push(lua_State* L, bool typed_list_integers) const
             [&](bool b) { lua_pushboolean(L, b); },
             [&](int32_t i) { luaSL_pushnativeinteger(L, i); },
             [&](double d) { lua_pushnumber(L, d); },
-            [&](const std::string& str) { lua_pushlstring(L, str.data(), str.size()); },
+            [&](const HarnessValue::Text& str) { lua_pushlstring(L, str->data(), str->size()); },
             [&](const HarnessValue::Key& key) {
                 // Only LSL can hold a key that isn't a uuid, and keeps the text
                 // it was given. Elsewhere anything a sim function would read
                 // as a uuid is one, and the rest is NULL_KEY.
                 if (LUAU_IS_LSL_VM(L))
-                    luaSL_pushuuidlstring(L, key.v.data(), key.v.size());
-                else if (!luaSL_trypushuuidlstring(L, key.v.data(), key.v.size()))
+                    luaSL_pushuuidlstring(L, key.v->data(), key.v->size());
+                else if (!luaSL_trypushuuidlstring(L, key.v->data(), key.v->size()))
                     luaSL_pushuuidstring(L, kNullKey);
             },
             [&](const HarnessValue::Vector& vec) { lua_pushvector(L, vec.x, vec.y, vec.z); },
@@ -229,11 +248,11 @@ bool HarnessValue::coerce(LSLIType type, bool bool_is_integer, std::string& erro
         }
         break;
     case Luau::LST_STRING:
-        if (std::holds_alternative<std::string>(v))
+        if (std::holds_alternative<HarnessValue::Text>(v))
             return true;
         if (HarnessValue::Key* key = std::get_if<HarnessValue::Key>(&v))
         {
-            std::string str = std::move(key->v);
+            HarnessValue::Text str = std::move(key->v);
             v = std::move(str);
             return true;
         }
@@ -241,7 +260,7 @@ bool HarnessValue::coerce(LSLIType type, bool bool_is_integer, std::string& erro
     case Luau::LST_KEY:
         if (std::holds_alternative<HarnessValue::Key>(v))
             return true;
-        if (std::string* str = std::get_if<std::string>(&v))
+        if (HarnessValue::Text* str = std::get_if<HarnessValue::Text>(&v))
         {
             HarnessValue::Key key{std::move(*str)};
             v = std::move(key);
@@ -278,9 +297,9 @@ HarnessValue HarnessValue::defaultFor(LSLIType type)
     case Luau::LST_FLOATINGPOINT:
         return {0.0};
     case Luau::LST_STRING:
-        return {std::string()};
+        return {std::make_shared<const std::string>()};
     case Luau::LST_KEY:
-        return {HarnessValue::Key{kNullKey}};
+        return {HarnessValue::Key{std::make_shared<const std::string>(kNullKey)}};
     case Luau::LST_VECTOR:
         return {HarnessValue::Vector{0.0f, 0.0f, 0.0f}};
     case Luau::LST_QUATERNION:
@@ -432,7 +451,8 @@ void HarnessScript::setTimerEvent(double interval)
 
 void HarnessScript::addSleep(double seconds)
 {
-    if (seconds <= 0.0)
+    // Written so that a NaN is turned away too
+    if (!(seconds > 0.0))
         return;
     // Sleeps are served from the start of the run that asked for them, and
     // nothing has run to set that if the manager is asking from outside
@@ -804,12 +824,15 @@ int script_print(lua_State* L)
     int nargs = lua_gettop(L);
     for (int i = 1; i <= nargs; ++i)
     {
-        size_t len = 0;
-        const char* str = luaL_tolstring(L, i, &len);
-        if (i > 1)
+        // As the sim's lsl_print(): no tab after nothing, and each argument
+        // ends at its first NUL
+        const char* str = luaL_tolstring(L, i, nullptr);
+        if (!text.empty())
             text += '\t';
-        text.append(str, len);
+        text += str;
         lua_pop(L, 1);
+        if (text.size() > kMaxPrintLen)
+            break;
     }
     if (HarnessScript* script = HarnessScript::of(L))
         script->harness().output(*script, text.c_str());
@@ -979,12 +1002,26 @@ void Harness::populateEnvironment(IEnvironment& environment, lua_State* L)
         mHostPopulate(environment, L);
 }
 
+// How much of `text` the sim's utf8str_truncate() keeps of an llOwnerSay()
+static size_t truncated_chat_length(const char* text)
+{
+    size_t len = strlen(text);
+    if (len <= kMaxChatLen)
+        return len;
+
+    // Back off to the start of a character the limit lands inside of
+    size_t end = kMaxChatLen;
+    while (end > 0 && ((unsigned char)text[end] & 0xc0) == 0x80)
+        --end;
+    return end;
+}
+
 void Harness::output(HarnessScript& script, const char* text)
 {
     Event event;
     event.script = script.weak_from_this();
     event.time = now();
-    event.text = text;
+    event.text.assign(text, truncated_chat_length(text));
     mEvents.push_back(std::move(event));
 }
 
@@ -1207,7 +1244,7 @@ Harness& check_harness(lua_State* L, int idx)
 bool is_uuid_key(lua_State* L, const HarnessValue& value)
 {
     const HarnessValue::Key* key = std::get_if<HarnessValue::Key>(&value.v);
-    if (key == nullptr || !luaSL_trypushuuidlstring(L, key->v.data(), key->v.size()))
+    if (key == nullptr || !luaSL_trypushuuidlstring(L, key->v->data(), key->v->size()))
         return false;
     lua_pop(L, 1);
     return true;
